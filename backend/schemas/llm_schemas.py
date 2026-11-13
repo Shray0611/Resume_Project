@@ -1,94 +1,172 @@
 """
 schemas/llm_schemas.py
 ──────────────────────
-Structured schemas matching the LLM extraction outputs.
-These align 1:1 with the database models so parsed LLM outputs
-can be validated, embedded, and inserted cleanly.
+Pydantic schemas matching the Groq extraction schema for Job Descriptions,
+candidate resumes, and the Phase 4 Core Matching Engine.
 """
 
-from typing import List, Optional, Literal
-from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any, Union
+from pydantic import BaseModel, Field, ConfigDict
 
 
 # ─────────────────────────────────────────────────────────────
-# 1. Job Description LLM Output Schemas
+# 1. Job Description Schemas
 # ─────────────────────────────────────────────────────────────
 
-class JDRequirementItem(BaseModel):
+class SuggestedFlags(BaseModel):
     """
-    Individual requirement or responsibility extracted from JD.
+    Green flags (responsibilities, nice-to-haves, inferred bonus traits)
+    and Red flags (dealbreakers, anti-patterns).
+    No vectors are generated for these.
     """
-    text: str = Field(
-        ...,
-        description="The exact text of the requirement or responsibility."
+    model_config = ConfigDict(extra="allow")
+
+    green: List[str] = Field(
+        default_factory=list,
+        description="Responsibilities and nice-to-haves treated as green flags."
     )
-    type: Literal["requirement", "responsibility"] = Field(
-        ...,
-        description="Type: 'requirement' for mandatory/preferred qualifications, 'responsibility' for daily duties."
-    )
-    weight: float = Field(
-        default=1.0,
-        ge=0.1,
-        le=5.0,
-        description="Importance weight between 0.1 and 5.0 (e.g. 1.0 = standard, 2.0 = critical requirement)."
+    red: List[str] = Field(
+        default_factory=list,
+        description="Inferred disqualifying traits or anti-patterns."
     )
 
 
-class JDParsedOutput(BaseModel):
+class JDIngestPayload(BaseModel):
     """
-    Structured output schema for LLM Job Description extraction.
-    Maps directly to `jds` and `jd_requirements` tables.
+    Complete Job Description ingestion payload matching the Groq extraction schema.
+    Contains all 27+ company/role fields, embeddable requirements, and suggested flags.
     """
-    title: str = Field(..., description="Job title, e.g. 'Senior Python Backend Engineer'")
+    model_config = ConfigDict(extra="allow")
+
+    title: str = Field(..., description="Job title, e.g. 'Senior Full-Stack Engineer'")
     company: str = Field(..., description="Company name, e.g. 'Acme Corp'")
-    min_experience: Optional[int] = Field(
-        None,
-        description="Minimum years of experience required (e.g. 3, 5). Null if not specified."
-    )
-    location: Optional[str] = Field(
-        None,
-        description="Job location or 'Remote' / 'Hybrid'."
-    )
-    visa_sponsored: bool = Field(
-        default=False,
-        description="True if visa sponsorship is explicitly mentioned as available."
-    )
-    requirements: List[JDRequirementItem] = Field(
+    industry: Optional[str] = Field(default=None, description="Industry domain")
+    fundingStage: Optional[str] = Field(default=None, description="e.g. 'Series A', 'Bootstrapped'")
+    companySize: Optional[str] = Field(default=None, description="e.g. '11-50 employees'")
+    companyWebsite: Optional[str] = Field(default=None, description="URL to company site")
+    companyLogoUrl: Optional[str] = Field(default=None, description="URL to company logo")
+    status: str = Field(default="active", description="Job posting status")
+    workLocation: str = Field(default="Remote", description="e.g. 'Remote', 'Onsite', 'Hybrid'")
+    location: str = Field(default="", description="Location, e.g. 'San Francisco, CA' or 'United States'")
+    salaryMin: Optional[float] = Field(default=None, description="Minimum base salary")
+    salaryMax: Optional[float] = Field(default=None, description="Maximum base salary")
+    currency: str = Field(default="USD", description="Currency symbol/code, e.g. 'USD'")
+    equityMin: Optional[float] = Field(default=None, description="Min equity percentage")
+    equityMax: Optional[float] = Field(default=None, description="Max equity percentage")
+    jobCategory: str = Field(default="Engineering", description="e.g. 'Software Development'")
+    employmentType: str = Field(default="Full-time", description="e.g. 'Full-time', 'Contract'")
+    yoe: str = Field(default="0+", description="Years of experience requirement, e.g. '3-5 years'")
+    positions: int = Field(default=1, description="Number of open positions")
+    h1bSponsorship: bool = Field(default=False, description="Visa / H1B sponsorship availability")
+    interviewStages: Optional[str] = Field(default=None, description="Overview of interview stages")
+    responsibilities: str = Field(default="", description="Raw plain text responsibilities")
+    requirements: str = Field(default="", description="Raw plain text requirements")
+    benefits: str = Field(default="", description="Raw plain text benefits")
+    responsibilitiesHtml: str = Field(default="", description="HTML formatted responsibilities")
+    requirementsHtml: str = Field(default="", description="HTML formatted requirements")
+    benefitsHtml: str = Field(default="", description="HTML formatted benefits")
+
+    embeddable_requirements: List[str] = Field(
         default_factory=list,
-        description="Extracted list of requirements and responsibilities."
+        description="Single verifiable, resume-style past-tense achievements or skills to embed."
     )
+
+    suggested_flags: SuggestedFlags = Field(
+        default_factory=SuggestedFlags,
+        description="Green (responsibilities & nice-to-haves) and red flags."
+    )
+
+
+class JDIngestResponse(BaseModel):
+    status: str = "success"
+    message: str = "Job Description ingested and embeddings generated successfully."
+    jd_id: str
+    requirements_count: int
+    vectors_generated: int
+    data: Dict[str, Any]
 
 
 # ─────────────────────────────────────────────────────────────
-# 2. Candidate Resume LLM Output Schemas
+# 2. Candidate Resume Schemas (Phase 3)
 # ─────────────────────────────────────────────────────────────
 
-class ResumeChunkItem(BaseModel):
-    """
-    An isolated semantic chunk from the candidate's resume to be embedded.
-    """
-    chunk_type: str = Field(
-        ...,
-        description="Section or type: e.g. 'experience', 'education', 'skills', 'projects', 'certifications'."
-    )
-    chunk_text: str = Field(
-        ...,
-        description="Concise, contextual text block representing this chunk."
-    )
+class JobExperience(BaseModel):
+    model_config = ConfigDict(extra="allow")
 
-
-class ResumeParsedOutput(BaseModel):
-    """
-    Structured output schema for LLM Resume extraction.
-    Maps directly to `resumes` and `resume_chunks` tables.
-    """
-    name: str = Field(..., description="Candidate's full name.")
-    raw_parsed: dict = Field(
-        default_factory=dict,
-        description="Full raw structured JSON of the candidate's resume (contact, history, skills, etc.)."
-    )
-    chunks: List[ResumeChunkItem] = Field(
+    role: str = Field(..., description="Job role/title, e.g. 'Senior Software Engineer'")
+    company: str = Field(..., description="Company name, e.g. 'Stripe'")
+    startDate: Optional[str] = Field(default=None)
+    endDate: Optional[str] = Field(default=None)
+    bullets: List[str] = Field(
         default_factory=list,
-        description="Isolated chunks generated for vector similarity search."
+        description="List of verifiable achievement bullet points."
     )
 
+
+class ProjectItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., description="Project name")
+    tech_stack: Optional[str] = Field(default=None, description="Tech stack used")
+    description: str = Field(default="", description="Project description")
+
+
+class ResumeIngestPayload(BaseModel):
+    """
+    Parsed resume payload for Phase 3 chunking and embedding.
+    Accepts complete structured JSON, or raw_text to be parsed via LLM.
+    """
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = Field(default=None, description="Candidate name")
+    email: Optional[str] = Field(default=None)
+    phone: Optional[str] = Field(default=None)
+    summary: Optional[str] = Field(default=None, description="Professional summary")
+    skills: Optional[Union[List[str], Dict[str, Any], str]] = Field(default=None)
+    experience: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    projects: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    raw_text: Optional[str] = Field(
+        default=None,
+        description="Optional raw resume text to auto-parse with LLM if structured fields are absent."
+    )
+
+
+class ResumeIngestResponse(BaseModel):
+    status: str = "success"
+    message: str = "Resume ingested, chunked, and embedded successfully."
+    resume_id: str
+    candidate_name: str
+    chunks_count: int
+    chunks: List[Dict[str, Any]]
+
+
+# ─────────────────────────────────────────────────────────────
+# 3. Matching Engine Schemas (Phase 4)
+# ─────────────────────────────────────────────────────────────
+
+class MatchRequest(BaseModel):
+    jd_id: str = Field(..., description="UUID of the ingested Job Description")
+    resume_id: str = Field(..., description="UUID of the candidate resume")
+
+
+class RequirementMatchDetail(BaseModel):
+    requirement_id: str
+    requirement_text: str
+    weight: float
+    best_chunk_text: str
+    best_chunk_type: Optional[str]
+    cosine_distance: float
+    similarity_score: float
+
+
+class MatchResponse(BaseModel):
+    jd_id: str
+    resume_id: str
+    candidate_name: str
+    job_title: str
+    company: str
+    raw_average: float
+    match_percentage: float
+    passed: bool
+    total_requirements: int
+    matches: List[RequirementMatchDetail]

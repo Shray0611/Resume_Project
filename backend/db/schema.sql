@@ -1,28 +1,55 @@
 -- ====================================================================
--- AI Resume Screening Engine - Phase 1 Schema Migration
+-- AI Resume Screening Engine - Complete Schema (Phases 1 & 2)
 -- Neon PostgreSQL with pgvector (768 dimensions)
 -- ====================================================================
 
 -- 1. Enable the pgvector extension
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- 2. Job Descriptions table (UI metadata & hard filters, NO vectors)
+-- 2. Job Descriptions table (UI metadata, all 27+ company scalar fields, suggested_flags JSONB, NO vectors)
 CREATE TABLE IF NOT EXISTS jds (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     title VARCHAR(300) NOT NULL,
     company VARCHAR(300) NOT NULL,
-    min_experience INTEGER,
+    industry VARCHAR(150),
+    funding_stage VARCHAR(100),
+    company_size VARCHAR(100),
+    company_website VARCHAR(500),
+    company_logo_url VARCHAR(500),
+    status VARCHAR(50) NOT NULL DEFAULT 'active',
+    work_location VARCHAR(100),
     location VARCHAR(300),
-    visa_sponsored BOOLEAN DEFAULT FALSE,
+    salary_min NUMERIC,
+    salary_max NUMERIC,
+    currency VARCHAR(10) NOT NULL DEFAULT 'USD',
+    equity_min NUMERIC,
+    equity_max NUMERIC,
+    job_category VARCHAR(150),
+    employment_type VARCHAR(100),
+    yoe VARCHAR(100),
+    min_experience INTEGER,
+    positions INTEGER NOT NULL DEFAULT 1,
+    h1b_sponsorship BOOLEAN NOT NULL DEFAULT FALSE,
+    visa_sponsored BOOLEAN NOT NULL DEFAULT FALSE,
+    interview_stages TEXT,
+    responsibilities TEXT,
+    requirements TEXT,
+    benefits TEXT,
+    responsibilities_html TEXT,
+    requirements_html TEXT,
+    benefits_html TEXT,
+    suggested_flags JSONB NOT NULL DEFAULT '{"green": [], "red": []}'::jsonb,
+    raw_payload JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. JD Requirements table (text, type, weight, and 768-d vector embedding)
+-- 3. JD Requirements table (text, req_type, weight, and 768-d vector embedding)
 CREATE TABLE IF NOT EXISTS jd_requirements (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,
     text TEXT NOT NULL,
-    type VARCHAR(50) NOT NULL CHECK (type IN ('requirement', 'responsibility')),
+    req_type VARCHAR(50) NOT NULL DEFAULT 'requirement',
+    type VARCHAR(50) NOT NULL DEFAULT 'requirement',
     weight NUMERIC(4, 2) NOT NULL DEFAULT 1.0,
     embedding vector(768)
 );
@@ -52,4 +79,3 @@ CREATE INDEX IF NOT EXISTS ix_jd_requirements_embedding
 CREATE INDEX IF NOT EXISTS ix_resume_chunks_embedding
     ON resume_chunks
     USING hnsw (embedding vector_cosine_ops);
-

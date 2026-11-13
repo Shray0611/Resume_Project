@@ -2,20 +2,19 @@
 services/embedding.py
 ─────────────────────
 Service for generating 768-dimensional vector embeddings using
-Google Gemini (model: 'gemini-embedding-2' or 'text-embedding-004').
+Google Gemini (model: 'gemini-embedding-2').
 
 Uses the official `google-genai` SDK and pulls GEMINI_API_KEY from .env.
 """
 
 import os
-from typing import List, Union
+from typing import List
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
 load_dotenv()
 
-# Gemini automatically reads GEMINI_API_KEY from environment, but we also pass explicitly if set
 API_KEY = os.getenv("GEMINI_API_KEY")
 
 _client: genai.Client | None = None
@@ -36,20 +35,22 @@ def embed_text(
     text: str,
     model: str = "gemini-embedding-2",
     dimensions: int = 768,
+    task_type: str = "RETRIEVAL_QUERY",
 ) -> List[float]:
     """
     Generate a strictly 768-dimensional embedding for a single string.
     """
     client = get_genai_client()
-    config = types.EmbedContentConfig(output_dimensionality=dimensions)
-    
+    config = types.EmbedContentConfig(
+        task_type=task_type,
+        output_dimensionality=dimensions,
+    )
+
     result = client.models.embed_content(
         model=model,
         contents=text,
         config=config,
     )
-    # result.embeddings is a list of ContentEmbedding objects
-    # Each has a .values attribute (list of floats)
     if result.embeddings:
         return result.embeddings[0].values
     return []
@@ -59,19 +60,35 @@ def embed_batch(
     texts: List[str],
     model: str = "gemini-embedding-2",
     dimensions: int = 768,
+    task_type: str = "RETRIEVAL_QUERY",
 ) -> List[List[float]]:
     """
-    Generate strictly 768-dimensional embeddings for a batch of strings.
+    Send a specific list of requirement strings to the Google Gemini API
+    in a single batch request to prevent rate limits.
+    Each string is mapped to a Content object so Gemini returns 1 embedding per string.
+    Strictly sets output_dimensionality=768 and task_type="RETRIEVAL_QUERY".
     """
+    if not texts:
+        return []
+
     client = get_genai_client()
-    config = types.EmbedContentConfig(output_dimensionality=dimensions)
+    config = types.EmbedContentConfig(
+        task_type=task_type,
+        output_dimensionality=dimensions,
+    )
+
+    # In google-genai SDK, passing a list of Content objects treats each as a distinct item in the batch
+    contents = [
+        types.Content(parts=[types.Part.from_text(text=t)])
+        for t in texts
+    ]
 
     result = client.models.embed_content(
         model=model,
-        contents=texts,
+        contents=contents,
         config=config,
     )
+
     if result.embeddings:
         return [emb.values for emb in result.embeddings]
     return []
-

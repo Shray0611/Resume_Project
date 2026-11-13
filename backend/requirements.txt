@@ -5,4 +5,7 @@ asyncpg
 pgvector
 python-dotenv
 google-genai
-
+groq
+pypdf
+python-multipart
+httpx

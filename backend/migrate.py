@@ -4,14 +4,7 @@ migrate.py
 Standalone CLI script to run database migrations against Neon PostgreSQL.
 
 Usage:
-    cd backend
-    python migrate.py
-
-Actions performed:
-  1. Verifies connection to Neon PostgreSQL
-  2. Enables pgvector extension: CREATE EXTENSION IF NOT EXISTS vector;
-  3. Creates `jds`, `jd_requirements`, `resumes`, `resume_chunks` tables
-  4. Builds HNSW indexes using `vector_cosine_ops` on embedding columns
+    python backend/migrate.py
 """
 
 import sys
@@ -39,12 +32,12 @@ async def main():
     try:
         await init_db()
         print("\n🎉 Migration completed successfully!")
-        print("Tables created:")
-        print("  - jds (id, title, company, min_experience, location, visa_sponsored, created_at)")
-        print("  - jd_requirements (id, jd_id, text, type, weight, embedding vector(768))")
+        print("Tables & columns ready:")
+        print("  - jds (all 27+ company & position fields, suggested_flags JSONB, raw_payload)")
+        print("  - jd_requirements (id, jd_id, text, req_type, weight, embedding vector(768))")
         print("  - resumes (id, name, raw_parsed, created_at)")
         print("  - resume_chunks (id, resume_id, chunk_type, chunk_text, embedding vector(768))")
-        print("Indexes created:")
+        print("Indexes:")
         print("  - ix_jd_requirements_embedding (HNSW, vector_cosine_ops)")
         print("  - ix_resume_chunks_embedding (HNSW, vector_cosine_ops)")
     except Exception as e:

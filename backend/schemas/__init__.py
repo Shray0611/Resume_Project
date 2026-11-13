@@ -1,15 +1,22 @@
 # schemas package
 from schemas.llm_schemas import (
-    JDRequirementItem,
-    JDParsedOutput,
-    ResumeChunkItem,
-    ResumeParsedOutput,
+    SuggestedFlags,
+    JDIngestPayload,
+    JDIngestResponse,
+    ResumeIngestPayload,
+    ResumeIngestResponse,
+    MatchRequest,
+    MatchResponse,
+    RequirementMatchDetail,
 )
 
 __all__ = [
-    "JDRequirementItem",
-    "JDParsedOutput",
-    "ResumeChunkItem",
-    "ResumeParsedOutput",
+    "SuggestedFlags",
+    "JDIngestPayload",
+    "JDIngestResponse",
+    "ResumeIngestPayload",
+    "ResumeIngestResponse",
+    "MatchRequest",
+    "MatchResponse",
+    "RequirementMatchDetail",
 ]
-
