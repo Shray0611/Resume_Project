@@ -71,7 +71,31 @@ CREATE TABLE IF NOT EXISTS resume_chunks (
     embedding vector(768)
 );
 
--- 6. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
+-- 6. Candidate Profiles table (structured, validated, one current approved profile per candidate)
+-- Existing resumes.raw_parsed JSON remains the source used for chunking.
+CREATE TABLE IF NOT EXISTS candidate_profiles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+    candidate_key VARCHAR(500) NOT NULL,
+    full_name VARCHAR(300) NOT NULL,
+    email VARCHAR(300),
+    phone VARCHAR(100),
+    location VARCHAR(300),
+    status VARCHAR(50) NOT NULL DEFAULT 'approved',
+    is_current BOOLEAN NOT NULL DEFAULT TRUE,
+    professional_summary TEXT,
+    experience JSONB NOT NULL DEFAULT '[]'::jsonb,
+    skills JSONB NOT NULL DEFAULT '[]'::jsonb,
+    education JSONB NOT NULL DEFAULT '[]'::jsonb,
+    achievements_and_awards JSONB NOT NULL DEFAULT '[]'::jsonb,
+    projects JSONB,
+    certifications JSONB,
+    profile_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 7. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
 CREATE INDEX IF NOT EXISTS ix_jd_requirements_embedding
     ON jd_requirements
     USING hnsw (embedding vector_cosine_ops);
@@ -79,3 +103,14 @@ CREATE INDEX IF NOT EXISTS ix_jd_requirements_embedding
 CREATE INDEX IF NOT EXISTS ix_resume_chunks_embedding
     ON resume_chunks
     USING hnsw (embedding vector_cosine_ops);
+
+CREATE INDEX IF NOT EXISTS ix_candidate_profiles_resume_id
+    ON candidate_profiles (resume_id);
+
+CREATE INDEX IF NOT EXISTS ix_candidate_profiles_candidate_key
+    ON candidate_profiles (candidate_key);
+
+-- Exactly one current approved profile per candidate
+CREATE UNIQUE INDEX IF NOT EXISTS ux_candidate_profiles_one_current
+    ON candidate_profiles (candidate_key)
+    WHERE is_current IS TRUE;

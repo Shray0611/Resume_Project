@@ -5,15 +5,16 @@ SQLAlchemy ORM models for the AI Resume Screening Engine.
 
 Tables
 ──────
-  jds              – Complete Job Description metadata, scalar fields & suggested_flags (JSONB)
-  jd_requirements  – Embeddable requirement vectors (768-d) linked to jds
-  resumes          – Candidate metadata & raw parsed JSON
-  resume_chunks    – Isolated candidate resume chunks + 768-d embedding
+  jds                 – Complete Job Description metadata, scalar fields & suggested_flags (JSONB)
+  jd_requirements     – Embeddable requirement vectors (768-d) linked to jds
+  resumes             – Candidate metadata & raw parsed JSON (source for chunking)
+  resume_chunks       – Isolated candidate resume chunks + 768-d embedding
+  candidate_profiles  – Structured, validated, one current approved profile per candidate
 """
 
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, List
+from typing import Dict, Any
 
 from sqlalchemy import (
     Column,
@@ -24,6 +25,8 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import DeclarativeBase, relationship
@@ -184,6 +187,37 @@ class Resume(Base):
     chunks = relationship(
         "ResumeChunk", back_populates="resume", cascade="all, delete-orphan"
     )
+    profiles = relationship(
+        "CandidateProfile",
+        back_populates="resume",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+
+    def to_dict(self, include_chunks: bool = False) -> Dict[str, Any]:
+        current_profile = next(
+            (p for p in (self.profiles or []) if p.is_current),
+            (self.profiles[0] if self.profiles else None),
+        )
+        data: Dict[str, Any] = {
+            "id": str(self.id),
+            "name": self.name,
+            "raw_parsed": self.raw_parsed,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "profile": current_profile.to_dict() if current_profile else None,
+        }
+        if include_chunks:
+            data["chunks"] = [
+                {
+                    "id": str(c.id),
+                    "chunk_type": c.chunk_type,
+                    "chunk_text": c.chunk_text,
+                    "has_embedding": c.embedding is not None,
+                }
+                for c in (self.chunks or [])
+            ]
+            data["chunks_count"] = len(self.chunks or [])
+        return data
 
     def __repr__(self) -> str:
         return f"<Resume {self.name!r}>"
@@ -211,3 +245,85 @@ class ResumeChunk(Base):
 
     def __repr__(self) -> str:
         return f"<ResumeChunk {self.chunk_type!r}: {self.chunk_text[:40]!r}>"
+
+
+# ── 5. Candidate Profiles ───────────────────────────────────
+class CandidateProfile(Base):
+    """
+    Structured and validated candidate profile.
+    Exactly one current approved profile is kept per candidate_key.
+    Existing resumes.raw_parsed JSON remains the chunking source.
+    """
+
+    __tablename__ = "candidate_profiles"
+    __table_args__ = (
+        Index(
+            "ux_candidate_profiles_one_current",
+            "candidate_key",
+            unique=True,
+            postgresql_where=text("is_current IS TRUE"),
+        ),
+        Index("ix_candidate_profiles_resume_id", "resume_id"),
+        Index("ix_candidate_profiles_candidate_key", "candidate_key"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    resume_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("resumes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    candidate_key = Column(String(500), nullable=False)
+    full_name = Column(String(300), nullable=False)
+    email = Column(String(300), nullable=True)
+    phone = Column(String(100), nullable=True)
+    location = Column(String(300), nullable=True)
+    status = Column(String(50), nullable=False, default="approved")
+    is_current = Column(Boolean, nullable=False, default=True)
+    professional_summary = Column(Text, nullable=True)
+    experience = Column(JSONB, nullable=False, default=list)
+    skills = Column(JSONB, nullable=False, default=list)
+    education = Column(JSONB, nullable=False, default=list)
+    achievements_and_awards = Column(JSONB, nullable=False, default=list)
+    projects = Column(JSONB, nullable=True)
+    certifications = Column(JSONB, nullable=True)
+    profile_json = Column(JSONB, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    resume = relationship("Resume", back_populates="profiles")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "resume_id": str(self.resume_id),
+            "candidate_key": self.candidate_key,
+            "full_name": self.full_name,
+            "email": self.email,
+            "phone": self.phone,
+            "location": self.location,
+            "status": self.status,
+            "is_current": self.is_current,
+            "professional_summary": self.professional_summary or "",
+            "experience": self.experience or [],
+            "skills": self.skills or [],
+            "education": self.education or [],
+            "achievements_and_awards": self.achievements_and_awards or [],
+            "projects": self.projects,
+            "certifications": self.certifications,
+            "profile_json": self.profile_json,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+    def __repr__(self) -> str:
+        return f"<CandidateProfile {self.full_name!r} current={self.is_current}>"

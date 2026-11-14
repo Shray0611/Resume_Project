@@ -1,19 +1,25 @@
 """
 services/resume_chunker.py
 ──────────────────────────
-Implements the strict Phase 3 resume chunking parser.
+Converts structured resume / candidate-profile JSON into isolated embedding chunks.
 
 Chunking Rules:
 1. Summary:
-   Extract summary and prepend "Professional Summary: [summary]"
+   "Professional Summary: [summary]"
 2. Skills:
-   Extract skills array and join into "Technical Skills: [skill 1], [skill 2]"
+   "Technical Skills: [skill 1], [skill 2]"
 3. Experience (CRITICAL):
-   Loop through jobs. For EVERY single bullet point, create an isolated string:
-   "Experience as [Role] at [Company]: [Bullet point text]"
-4. Projects:
-   For each project:
+   For EVERY bullet: "Experience as [Role] at [Company]: [Bullet point text]"
+4. Education:
+   "Education: [degree] from [institution] ([period])"
+5. Achievements and awards (combined):
+   "Achievement: [title] — [description]"
+6. Projects (only if present):
    "Project [Name] ([Tech stack]): [Description]"
+7. Certifications (only if present):
+   "Certification: [name] issued by [issuer]"
+
+Existing resumes.raw_parsed / profile_json JSON is the source of truth.
 """
 
 import re
@@ -22,7 +28,10 @@ from pydantic import BaseModel, Field
 
 
 class ChunkItem(BaseModel):
-    chunk_type: str = Field(..., description="'summary', 'skills', 'experience', or 'project'")
+    chunk_type: str = Field(
+        ...,
+        description="summary | skills | experience | education | achievement | project | certification",
+    )
     chunk_text: str = Field(..., description="Formatted contextual string ready for embedding")
 
 
@@ -227,6 +236,84 @@ def chunk_resume(parsed_resume: Dict[str, Any]) -> List[ChunkItem]:
                     chunk_text=chunk_str,
                 )
             )
+
+    # ── 5. Education ─────────────────────────────────────────
+    education = parsed_resume.get("education") or []
+    if isinstance(education, list):
+        for edu in education:
+            if not isinstance(edu, dict):
+                continue
+            degree = _clean_str(edu.get("degree"))
+            institution = _clean_str(edu.get("institution") or edu.get("school"))
+            period = _clean_str(edu.get("period") or edu.get("year"))
+            details = _clean_str(edu.get("details") or edu.get("gpa"))
+            if not degree and not institution:
+                continue
+            parts = ["Education:"]
+            if degree:
+                parts.append(degree)
+            if institution:
+                parts.append(f"from {institution}")
+            if period:
+                parts.append(f"({period})")
+            text = " ".join(parts)
+            if details:
+                text = f"{text}. {details}"
+            chunks.append(ChunkItem(chunk_type="education", chunk_text=text))
+
+    # ── 6. Achievements and awards (combined) ────────────────
+    achievements = (
+        parsed_resume.get("achievements_and_awards")
+        or parsed_resume.get("awards")
+        or parsed_resume.get("achievements")
+        or []
+    )
+    if isinstance(achievements, list):
+        for item in achievements:
+            if isinstance(item, str) and _clean_str(item):
+                chunks.append(
+                    ChunkItem(chunk_type="achievement", chunk_text=f"Achievement: {_clean_str(item)}")
+                )
+                continue
+            if not isinstance(item, dict):
+                continue
+            title = _clean_str(item.get("title") or item.get("name") or item.get("award"))
+            issuer = _clean_str(item.get("issuer") or item.get("organization"))
+            year = _clean_str(item.get("year") or item.get("date"))
+            desc = _clean_str(item.get("description") or item.get("details"))
+            if not title:
+                continue
+            text = f"Achievement: {title}"
+            if issuer:
+                text += f" — {issuer}"
+            if year:
+                text += f" ({year})"
+            if desc:
+                text += f": {desc}"
+            chunks.append(ChunkItem(chunk_type="achievement", chunk_text=text))
+
+    # ── 7. Certifications (only if present) ──────────────────
+    certifications = parsed_resume.get("certifications") or parsed_resume.get("licenses") or []
+    if isinstance(certifications, list):
+        for cert in certifications:
+            if isinstance(cert, str) and _clean_str(cert):
+                chunks.append(
+                    ChunkItem(chunk_type="certification", chunk_text=f"Certification: {_clean_str(cert)}")
+                )
+                continue
+            if not isinstance(cert, dict):
+                continue
+            name = _clean_str(cert.get("name") or cert.get("title") or cert.get("certification"))
+            issuer = _clean_str(cert.get("issuer") or cert.get("organization"))
+            year = _clean_str(cert.get("year") or cert.get("date"))
+            if not name:
+                continue
+            text = f"Certification: {name}"
+            if issuer:
+                text += f" issued by {issuer}"
+            if year:
+                text += f" ({year})"
+            chunks.append(ChunkItem(chunk_type="certification", chunk_text=text))
 
     return chunks
 

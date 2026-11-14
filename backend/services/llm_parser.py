@@ -64,11 +64,12 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> str:
 # ─────────────────────────────────────────────────────────────
 
 RESUME_PROMPT_SYSTEM = (
-    "You are an expert resume parsing engine. Always return valid JSON only. "
-    "Do not include markdown fences, comments, or explanatory text."
+    "You are an expert resume parsing and candidate-profiling engine. "
+    "Always return valid JSON only. Do not include markdown fences, comments, or explanatory text. "
+    "Extract every verifiable fact. Never invent employers, degrees, dates, awards, or skills."
 )
 
-RESUME_PROMPT_TEMPLATE = """Extract structured candidate information from the following resume text and return it as a JSON object.
+RESUME_PROMPT_TEMPLATE = """Extract a structured, validated candidate profile from the following resume text and return it as a JSON object.
 
 Resume Text:
 \"\"\"
@@ -77,49 +78,72 @@ Resume Text:
 
 Return a JSON object with this exact structure:
 {{
-  "name": "Full Name",
+  "name": "Full legal or professional name",
   "contact": {{
     "phone": "Phone number or empty string",
     "email": "Email address or empty string",
     "location": "City, State/Country or empty string"
   }},
-  "summary": "Professional summary or objective statement",
-  "education": [
+  "professional_summary": "3-6 sentence professional summary grounded only in the resume. Cover seniority, domain, strongest skills, and notable outcomes. If the resume already has a summary, rewrite it cleanly without adding new facts.",
+  "experience": [
     {{
-      "institution": "School/University name",
-      "degree": "Degree earned",
-      "location": "Location",
-      "period": "Start - End year"
+      "company": "Company name",
+      "role": "Job title/role",
+      "period": "Start - End (or Present)",
+      "location": "City, Country or empty string",
+      "bullets": [
+        "Single verifiable achievement or responsibility",
+        "Second isolated bullet"
+      ]
     }}
   ],
   "skills": [
     "Skill 1", "Skill 2", "Skill 3"
   ],
-  "experience": [
+  "education": [
     {{
-      "company": "Company name",
-      "role": "Job title/role",
-      "period": "Start - End year",
-      "bullets": [
-        "Single verifiable achievement or responsibility bullet point",
-        "Second bullet point"
-      ]
+      "institution": "School/University name",
+      "degree": "Degree and field of study",
+      "location": "Location or empty string",
+      "period": "Start - End year or empty string",
+      "details": "GPA, honors, coursework only if present"
+    }}
+  ],
+  "achievements_and_awards": [
+    {{
+      "title": "Award, honor, publication, or notable achievement",
+      "issuer": "Issuing organization or empty string",
+      "year": "Year or empty string",
+      "description": "One-sentence context if available"
     }}
   ],
   "projects": [
     {{
       "name": "Project name",
       "tech": "Technologies used (comma-separated)",
-      "description": "Project overview"
+      "description": "What was built and the outcome"
     }}
   ],
-  "awards": []
+  "certifications": [
+    {{
+      "name": "Certification name",
+      "issuer": "Issuing body",
+      "year": "Year earned or empty string",
+      "credential_id": "Credential id or empty string"
+    }}
+  ]
 }}
 
 Rules:
-1. Every job's bullets must be split into individual strings in the `bullets` array.
-2. If any field is not found, use an empty string for single values, empty array for lists.
-3. Only return valid JSON."""
+1. professional_summary, experience, skills, education, and achievements_and_awards are required keys. Use empty string / empty arrays when the resume has no evidence.
+2. Combine honors, awards, scholarships, publications, competitions, and notable achievements into achievements_and_awards only. Do not duplicate them under experience unless they are job bullets.
+3. Include projects ONLY if the resume lists real projects. Otherwise return [].
+4. Include certifications ONLY if the resume lists real certifications/licenses. Otherwise return [].
+5. Every experience item must split responsibilities into individual `bullets` strings. Never leave multiple bullets in one string.
+6. skills must be a flat array of distinct skill strings (languages, frameworks, tools, domains). Deduplicate.
+7. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
+8. Also include "summary" as an exact copy of professional_summary for compatibility.
+9. Only return valid JSON."""
 
 
 JD_PROMPT_SYSTEM = (
@@ -216,7 +240,7 @@ def _call_groq_json(system_prompt: str, user_prompt: str) -> Dict[str, Any]:
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.1,
-                max_tokens=4096,
+                max_tokens=8192,
                 response_format={"type": "json_object"},
             )
             content = res.choices[0].message.content or "{}"
@@ -276,64 +300,270 @@ def parse_jd(raw_text: str) -> Dict[str, Any]:
 # 5. Normalization & Masking
 # ─────────────────────────────────────────────────────────────
 
+def _as_string_list(value: Any) -> List[str]:
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            if isinstance(item, dict):
+                name = item.get("name") or item.get("skill") or item.get("title") or ""
+                s = str(name).strip()
+            else:
+                s = str(item).strip()
+            if s:
+                items.append(s)
+        return items
+    if isinstance(value, str) and value.strip():
+        return [s.strip() for s in re.split(r"[,;\n]", value) if s.strip()]
+    return []
+
+
+def _normalize_experience(raw_exp: Any) -> List[Dict[str, Any]]:
+    clean_exp: List[Dict[str, Any]] = []
+    if not isinstance(raw_exp, list):
+        return clean_exp
+    for job in raw_exp:
+        if not isinstance(job, dict):
+            continue
+        bullets_raw = (
+            job.get("bullets")
+            or job.get("bullet_points")
+            or job.get("highlights")
+            or job.get("responsibilities")
+            or job.get("description")
+            or []
+        )
+        if isinstance(bullets_raw, list):
+            bullets = [str(b).strip() for b in bullets_raw if str(b).strip()]
+        elif isinstance(bullets_raw, str):
+            bullets = [b.strip() for b in re.split(r"[\n•]", bullets_raw) if b.strip()]
+        else:
+            bullets = []
+        clean_exp.append({
+            "company": str(job.get("company") or job.get("company_name") or "Company").strip(),
+            "role": str(job.get("role") or job.get("title") or job.get("position") or "Role").strip(),
+            "period": str(job.get("period") or job.get("dates") or "").strip(),
+            "location": str(job.get("location") or "").strip(),
+            "bullets": bullets,
+        })
+    return clean_exp
+
+
+def _normalize_education(raw_edu: Any) -> List[Dict[str, Any]]:
+    clean: List[Dict[str, Any]] = []
+    if not isinstance(raw_edu, list):
+        return clean
+    for item in raw_edu:
+        if not isinstance(item, dict):
+            continue
+        institution = str(item.get("institution") or item.get("school") or item.get("university") or "").strip()
+        degree = str(item.get("degree") or item.get("field") or "").strip()
+        if not institution and not degree:
+            continue
+        clean.append({
+            "institution": institution or "Institution",
+            "degree": degree,
+            "location": str(item.get("location") or "").strip(),
+            "period": str(item.get("period") or item.get("year") or "").strip(),
+            "details": str(item.get("details") or item.get("gpa") or "").strip(),
+        })
+    return clean
+
+
+def _normalize_achievements(raw: Any) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    if raw is None:
+        return items
+    if isinstance(raw, str) and raw.strip():
+        return [{"title": raw.strip(), "issuer": "", "year": "", "description": ""}]
+    if not isinstance(raw, list):
+        return items
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            items.append({"title": item.strip(), "issuer": "", "year": "", "description": ""})
+        elif isinstance(item, dict):
+            title = str(
+                item.get("title")
+                or item.get("name")
+                or item.get("award")
+                or item.get("achievement")
+                or ""
+            ).strip()
+            if not title:
+                continue
+            items.append({
+                "title": title,
+                "issuer": str(item.get("issuer") or item.get("organization") or "").strip(),
+                "year": str(item.get("year") or item.get("date") or "").strip(),
+                "description": str(item.get("description") or item.get("details") or "").strip(),
+            })
+    return items
+
+
+def _normalize_projects(raw_proj: Any) -> List[Dict[str, Any]]:
+    clean_proj: List[Dict[str, Any]] = []
+    if not isinstance(raw_proj, list):
+        return clean_proj
+    for p in raw_proj:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or p.get("title") or p.get("project_name") or "").strip()
+        description = str(p.get("description") or p.get("details") or p.get("summary") or "").strip()
+        tech = p.get("tech") or p.get("tech_stack") or p.get("technologies") or ""
+        if isinstance(tech, list):
+            tech = ", ".join([str(t).strip() for t in tech if str(t).strip()])
+        else:
+            tech = str(tech).strip()
+        if not name and not description:
+            continue
+        clean_proj.append({
+            "name": name or "Project",
+            "tech": tech,
+            "tech_stack": tech,
+            "description": description,
+        })
+    return clean_proj
+
+
+def _normalize_certifications(raw: Any) -> List[Dict[str, Any]]:
+    clean: List[Dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return clean
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            clean.append({"name": item.strip(), "issuer": "", "year": "", "credential_id": ""})
+            continue
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("title") or item.get("certification") or "").strip()
+        if not name:
+            continue
+        clean.append({
+            "name": name,
+            "issuer": str(item.get("issuer") or item.get("organization") or "").strip(),
+            "year": str(item.get("year") or item.get("date") or "").strip(),
+            "credential_id": str(item.get("credential_id") or item.get("id") or "").strip(),
+        })
+    return clean
+
+
+def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Canonical structured profile used for CANDIDATE_PROFILES and chunking JSON."""
+    normalized = normalize_resume_data(data)
+    projects = normalized.get("projects") or []
+    certifications = normalized.get("certifications") or []
+    return {
+        "name": normalized["name"],
+        "contact": normalized["contact"],
+        "professional_summary": normalized["professional_summary"],
+        "summary": normalized["professional_summary"],
+        "experience": normalized["experience"],
+        "skills": normalized["skills"],
+        "education": normalized["education"],
+        "achievements_and_awards": normalized["achievements_and_awards"],
+        "projects": projects if projects else None,
+        "certifications": certifications if certifications else None,
+    }
+
+
+def make_candidate_key(data: Dict[str, Any]) -> str:
+    """Stable identity for 'one current approved profile per candidate'."""
+    contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+    email = str(contact.get("email") or data.get("email") or "").strip().lower()
+    if email:
+        return f"email:{email}"
+    name = re.sub(r"\s+", " ", str(data.get("name") or "unknown").strip().lower())
+    location = str(contact.get("location") or data.get("location") or "").strip().lower()
+    if location:
+        return f"name:{name}|loc:{location}"
+    return f"name:{name}"
+
+
 def normalize_resume_data(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensures uniform schema for downstream chunking and embedding."""
+    """Ensures uniform schema for downstream chunking, profiles, and embedding."""
     out = dict(data)
 
     out["name"] = str(out.get("name") or "Candidate").strip()
 
-    if not isinstance(out.get("contact"), dict):
-        out["contact"] = {"phone": "", "email": "", "location": ""}
+    contact = out.get("contact")
+    if not isinstance(contact, dict):
+        contact = {}
+    out["contact"] = {
+        "phone": str(contact.get("phone") or out.get("phone") or "").strip(),
+        "email": str(contact.get("email") or out.get("email") or "").strip(),
+        "location": str(contact.get("location") or out.get("location") or "").strip(),
+    }
 
-    out["summary"] = str(out.get("summary") or "").strip()
+    summary = str(
+        out.get("professional_summary")
+        or out.get("summary")
+        or out.get("about")
+        or out.get("overview")
+        or ""
+    ).strip()
+    out["professional_summary"] = summary
+    out["summary"] = summary
 
-    # Skills as clean list
-    raw_skills = out.get("skills", [])
-    if isinstance(raw_skills, list):
-        out["skills"] = [str(s).strip() for s in raw_skills if str(s).strip()]
-    elif isinstance(raw_skills, str):
-        out["skills"] = [s.strip() for s in raw_skills.split(",") if s.strip()]
-    else:
-        out["skills"] = []
+    raw_skills = out.get("skills") or out.get("technical_skills") or out.get("skills_list") or []
+    seen = set()
+    skills: List[str] = []
+    for skill in _as_string_list(raw_skills):
+        key = skill.lower()
+        if key not in seen:
+            seen.add(key)
+            skills.append(skill)
+    out["skills"] = skills
 
-    # Experience list
-    raw_exp = out.get("experience", [])
-    clean_exp = []
-    if isinstance(raw_exp, list):
-        for job in raw_exp:
-            if isinstance(job, dict):
-                bullets_raw = job.get("bullets", [])
-                if isinstance(bullets_raw, list):
-                    bullets = [str(b).strip() for b in bullets_raw if str(b).strip()]
-                elif isinstance(bullets_raw, str):
-                    bullets = [b.strip() for b in bullets_raw.split("\n") if b.strip()]
-                else:
-                    bullets = []
+    out["experience"] = _normalize_experience(
+        out.get("experience") or out.get("work_experience") or out.get("employment_history") or []
+    )
+    out["education"] = _normalize_education(out.get("education") or [])
 
-                clean_exp.append({
-                    "company": str(job.get("company") or "Company").strip(),
-                    "role": str(job.get("role") or job.get("title") or "Role").strip(),
-                    "period": str(job.get("period") or "").strip(),
-                    "bullets": bullets,
-                })
-    out["experience"] = clean_exp
+    awards_raw = out.get("achievements_and_awards")
+    if not awards_raw:
+        combined = []
+        for key in ("awards", "achievements", "honors", "accomplishments"):
+            val = out.get(key)
+            if isinstance(val, list):
+                combined.extend(val)
+            elif isinstance(val, str) and val.strip():
+                combined.append(val.strip())
+        awards_raw = combined
+    out["achievements_and_awards"] = _normalize_achievements(awards_raw)
 
-    # Projects list (normalizes 'tech' to 'tech_stack' for chunker)
-    raw_proj = out.get("projects", [])
-    clean_proj = []
-    if isinstance(raw_proj, list):
-        for p in raw_proj:
-            if isinstance(p, dict):
-                tech = str(p.get("tech") or p.get("tech_stack") or "").strip()
-                clean_proj.append({
-                    "name": str(p.get("name") or "Project").strip(),
-                    "tech": tech,
-                    "tech_stack": tech,
-                    "description": str(p.get("description") or "").strip(),
-                })
-    out["projects"] = clean_proj
+    out["projects"] = _normalize_projects(
+        out.get("projects") or out.get("portfolio") or out.get("personal_projects") or []
+    )
+    out["certifications"] = _normalize_certifications(
+        out.get("certifications") or out.get("licenses") or []
+    )
 
     return out
+
+
+def _to_float(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value: Any, default: int = 1) -> int:
+    try:
+        if value is None or value == "":
+            return default
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "y"}
 
 
 def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -342,11 +572,38 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
 
     out["title"] = str(out.get("title") or "Job Title").strip()
     out["company"] = str(out.get("company") or "Company").strip()
+    out["industry"] = out.get("industry") or None
+    out["fundingStage"] = out.get("fundingStage") or None
+    out["companySize"] = out.get("companySize") or None
+    out["companyWebsite"] = out.get("companyWebsite") or None
+    out["companyLogoUrl"] = out.get("companyLogoUrl") or None
+    out["status"] = str(out.get("status") or "active").strip()
+    out["workLocation"] = str(out.get("workLocation") or "Remote").strip()
+    out["location"] = str(out.get("location") or "").strip()
+    out["salaryMin"] = _to_float(out.get("salaryMin"))
+    out["salaryMax"] = _to_float(out.get("salaryMax"))
+    out["currency"] = str(out.get("currency") or "USD").strip() or "USD"
+    out["equityMin"] = _to_float(out.get("equityMin"))
+    out["equityMax"] = _to_float(out.get("equityMax"))
+    out["jobCategory"] = str(out.get("jobCategory") or "Engineering").strip()
+    out["employmentType"] = str(out.get("employmentType") or "Full-time").strip()
+    out["yoe"] = str(out.get("yoe") or "0+").strip()
+    out["positions"] = _to_int(out.get("positions"), 1)
+    out["h1bSponsorship"] = _to_bool(out.get("h1bSponsorship"), False)
+    out["interviewStages"] = out.get("interviewStages") or None
+    out["responsibilities"] = str(out.get("responsibilities") or "")
+    out["requirements"] = str(out.get("requirements") or "")
+    out["benefits"] = str(out.get("benefits") or "")
+    out["responsibilitiesHtml"] = str(out.get("responsibilitiesHtml") or "")
+    out["requirementsHtml"] = str(out.get("requirementsHtml") or "")
+    out["benefitsHtml"] = str(out.get("benefitsHtml") or "")
 
     # Ensure embeddable_requirements is a list of strings
     reqs = out.get("embeddable_requirements", [])
     if isinstance(reqs, list):
         out["embeddable_requirements"] = [str(r).strip() for r in reqs if str(r).strip()]
+    elif isinstance(reqs, str) and reqs.strip():
+        out["embeddable_requirements"] = [s.strip() for s in reqs.split("\n") if s.strip()]
     else:
         out["embeddable_requirements"] = []
 
@@ -355,8 +612,8 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(flags, dict):
         flags = {"green": [], "red": []}
     out["suggested_flags"] = {
-        "green": [str(x).strip() for x in flags.get("green", []) if str(x).strip()],
-        "red": [str(x).strip() for x in flags.get("red", []) if str(x).strip()],
+        "green": [str(x).strip() for x in (flags.get("green") or []) if str(x).strip()],
+        "red": [str(x).strip() for x in (flags.get("red") or []) if str(x).strip()],
     }
 
     return out

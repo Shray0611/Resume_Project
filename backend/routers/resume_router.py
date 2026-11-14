@@ -1,141 +1,184 @@
 """
 routers/resume_router.py
 ────────────────────────
-FastAPI router for Candidate Resume Ingestion, LLM Parsing, and Chunk Embedding.
-
-Endpoints:
-  POST /api/v1/ingest-resume
-    - Ingests parsed resume JSON (or raw text with auto LLM parsing)
-    - Performs strict Phase 3 chunking (Summary, Skills, Job bullets with context, Projects)
-    - Batch embeds chunks via Gemini with task_type="RETRIEVAL_DOCUMENT" (768-d)
-    - Saves to `resumes` and `resume_chunks` tables
-  POST /api/v1/upload-resume
-    - Accepts PDF or TXT file upload (multipart/form-data)
-    - Automatically extracts text from PDF
-    - Parses structured JSON via unified LLM service (with optional PII masking)
-    - Automatically chunks, embeds, and saves to database
-  POST /api/v1/parse-resume
-    - Parses raw resume text into uniform structured JSON
-  GET /api/v1/resumes/{resume_id}
-    - Retrieves candidate metadata and all generated chunks
+Resume parsing (Python LLM), candidate profile save, chunking, and embedding.
 """
 
+import asyncio
 import logging
 from typing import Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from db.session import get_db
-from db.models import Resume, ResumeChunk
+from db.models import Resume, ResumeChunk, CandidateProfile
 from schemas.llm_schemas import ResumeIngestPayload
 from services.resume_chunker import chunk_resume, ChunkItem
 from services.embedding import embed_batch
+from services.profile_service import upsert_candidate_profile
 from services.llm_parser import (
     parse_resume,
     extract_text_from_pdf,
-    mask_pii,
     normalize_resume_data,
+    build_validated_profile,
 )
 
 logger = logging.getLogger("resume_router")
 router = APIRouter(prefix="/api/v1", tags=["Resumes"])
 
 
+async def _extract_upload_text(file: UploadFile) -> str:
+    content_bytes = await file.read()
+    filename = (file.filename or "").lower()
+    content_type = (file.content_type or "").lower()
+    if filename.endswith(".pdf") or "pdf" in content_type:
+        return await asyncio.to_thread(extract_text_from_pdf, content_bytes)
+    try:
+        return content_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return content_bytes.decode("latin-1")
+
+
+async def persist_resume_pipeline(
+    parsed_dict: Dict[str, Any],
+    db: AsyncSession,
+) -> Dict[str, Any]:
+    """Save resume JSON, current candidate profile, chunks, and embeddings."""
+    parsed_dict = normalize_resume_data(parsed_dict)
+    profile_json = build_validated_profile(parsed_dict)
+    candidate_name = (profile_json.get("name") or "Candidate").strip()
+
+    resume_record = Resume(
+        name=candidate_name,
+        raw_parsed=parsed_dict,
+    )
+    db.add(resume_record)
+    await db.flush()
+
+    profile = await upsert_candidate_profile(
+        db=db,
+        resume=resume_record,
+        parsed=parsed_dict,
+        status="approved",
+    )
+
+    # Chunk from validated profile JSON (existing resume_chunks table)
+    chunk_source = profile.profile_json or parsed_dict
+    chunks: List[ChunkItem] = chunk_resume(chunk_source)
+    if not chunks:
+        chunks = [
+            ChunkItem(
+                chunk_type="summary",
+                chunk_text=f"Professional Summary: Candidate {candidate_name}",
+            )
+        ]
+
+    chunk_texts = [c.chunk_text for c in chunks]
+    logger.info(
+        "Batch embedding %s chunks for candidate '%s' with RETRIEVAL_DOCUMENT",
+        len(chunk_texts),
+        candidate_name,
+    )
+    embeddings = await asyncio.to_thread(
+        embed_batch,
+        chunk_texts,
+        None,
+        768,
+        "RETRIEVAL_DOCUMENT",
+    )
+
+    if len(embeddings) != len(chunks):
+        raise RuntimeError(
+            f"Embedding count mismatch: {len(embeddings)} vectors for {len(chunks)} chunks."
+        )
+
+    chunk_records = [
+        ResumeChunk(
+            resume_id=resume_record.id,
+            chunk_type=chunk_item.chunk_type,
+            chunk_text=chunk_item.chunk_text,
+            embedding=emb,
+        )
+        for chunk_item, emb in zip(chunks, embeddings)
+    ]
+    db.add_all(chunk_records)
+    await db.commit()
+    await db.refresh(resume_record)
+    await db.refresh(profile)
+
+    return {
+        "status": "success",
+        "message": "Resume saved, candidate profile approved, chunks embedded.",
+        "resume_id": str(resume_record.id),
+        "profile_id": str(profile.id),
+        "candidate_name": candidate_name,
+        "candidate_key": profile.candidate_key,
+        "is_current": profile.is_current,
+        "profile_status": profile.status,
+        "chunks_count": len(chunk_records),
+        "embeddings_generated": len(chunk_records),
+        "chunks": [
+            {"chunk_type": c.chunk_type, "chunk_text": c.chunk_text}
+            for c in chunks
+        ],
+        "profile": profile.to_dict(),
+        "raw_parsed": parsed_dict,
+    }
+
+
+@router.post(
+    "/parse-resume-file",
+    response_model=Dict[str, Any],
+    summary="Parse a resume PDF/TXT with the Python LLM parser (does not save)",
+)
+async def parse_resume_file(
+    file: UploadFile = File(...),
+    mask: bool = Query(default=False, description="Whether to mask PII in the response"),
+) -> Dict[str, Any]:
+    try:
+        raw_text = await _extract_upload_text(file)
+        if not raw_text.strip():
+            raise HTTPException(status_code=400, detail="Could not extract any text from the uploaded file.")
+        structured = await asyncio.to_thread(parse_resume, raw_text, mask)
+        profile = build_validated_profile(structured)
+        return {
+            "status": "parsed",
+            "saved": False,
+            "file_name": file.filename,
+            "data": structured,
+            "profile": profile,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("parse-resume-file failed: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to parse resume: {str(e)}",
+        )
+
+
 @router.post(
     "/ingest-resume",
     response_model=Dict[str, Any],
     status_code=status.HTTP_201_CREATED,
-    summary="Ingest, chunk, and embed a candidate resume",
-    description=(
-        "Accepts structured parsed resume JSON (or raw text for auto-parsing). "
-        "Splits into isolated contextual chunks (Professional Summary, Technical Skills, "
-        "Job bullets with role/company context, and Projects), generates Gemini 768-d vectors "
-        "with task_type='RETRIEVAL_DOCUMENT', and saves them to pgvector."
-    ),
+    summary="Save resume, approve current candidate profile, chunk, and embed",
 )
 async def ingest_resume(
     payload: ResumeIngestPayload,
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        parsed_dict = payload.model_dump(exclude_unset=True)
-
-        # If only raw text was provided, parse with unified LLM parser
+        parsed_dict = payload.model_dump(exclude_none=True)
         if payload.raw_text and (not payload.name or (not payload.experience and not payload.skills)):
-            logger.info("Auto-parsing raw resume text with LLM parser...")
-            llm_parsed = parse_resume(payload.raw_text)
+            logger.info("Auto-parsing raw resume text with Python LLM parser...")
+            llm_parsed = await asyncio.to_thread(parse_resume, payload.raw_text)
             parsed_dict.update(llm_parsed)
-
-        parsed_dict = normalize_resume_data(parsed_dict)
-        candidate_name = (parsed_dict.get("name") or payload.name or "Candidate").strip()
-
-        # ── 1. Save Resume Record in `resumes` table ───────────
-        resume_record = Resume(
-            name=candidate_name,
-            raw_parsed=parsed_dict,
-        )
-        db.add(resume_record)
-        await db.flush()  # Generates resume_record.id
-
-        # ── 2. Chunk Resume per Phase 3 Rules ────────────────
-        chunks: List[ChunkItem] = chunk_resume(parsed_dict)
-        if not chunks:
-            chunks = [
-                ChunkItem(
-                    chunk_type="summary",
-                    chunk_text=f"Professional Summary: Candidate {candidate_name}",
-                )
-            ]
-
-        chunk_texts = [c.chunk_text for c in chunks]
-
-        # ── 3. Batch Embed Chunks via Gemini RETRIEVAL_DOCUMENT
-        logger.info(
-            f"Batch embedding {len(chunk_texts)} chunks for candidate '{candidate_name}' "
-            f"with Gemini task_type='RETRIEVAL_DOCUMENT'"
-        )
-        embeddings = embed_batch(
-            texts=chunk_texts,
-            model="gemini-embedding-2",
-            dimensions=768,
-            task_type="RETRIEVAL_DOCUMENT",
-        )
-
-        # ── 4. Save Chunks into `resume_chunks` table ─────────
-        chunk_records = []
-        for chunk_item, emb in zip(chunks, embeddings):
-            c_row = ResumeChunk(
-                resume_id=resume_record.id,
-                chunk_type=chunk_item.chunk_type,
-                chunk_text=chunk_item.chunk_text,
-                embedding=emb,
-            )
-            chunk_records.append(c_row)
-
-        db.add_all(chunk_records)
-        await db.commit()
-        await db.refresh(resume_record)
-
-        return {
-            "status": "success",
-            "message": "Resume ingested, chunked, and embedded successfully.",
-            "resume_id": str(resume_record.id),
-            "candidate_name": candidate_name,
-            "chunks_count": len(chunk_records),
-            "chunks": [
-                {
-                    "chunk_type": c.chunk_type,
-                    "chunk_text": c.chunk_text,
-                }
-                for c in chunks
-            ],
-            "raw_parsed": parsed_dict,
-        }
-
+        return await persist_resume_pipeline(parsed_dict, db)
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to ingest resume: {str(e)}", exc_info=True)
+        logger.error("Failed to ingest resume: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to ingest resume: {str(e)}",
@@ -146,50 +189,24 @@ async def ingest_resume(
     "/upload-resume",
     response_model=Dict[str, Any],
     status_code=status.HTTP_201_CREATED,
-    summary="Upload PDF or TXT resume: parse with LLM, chunk, and embed",
+    summary="Upload PDF/TXT, parse with Python LLM, save profile, chunk, and embed",
 )
 async def upload_resume_file(
     file: UploadFile = File(...),
-    mask: bool = Query(default=False, description="Whether to mask PII (name, email, phone)"),
+    mask: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """
-    Direct file uploader endpoint:
-    1. Reads PDF or text file
-    2. Extracts structured JSON via unified LLM parser
-    3. Optionally masks PII
-    4. Chunks and embeds via Gemini RETRIEVAL_DOCUMENT
-    5. Saves directly to Neon database
-    """
     try:
-        content_bytes = await file.read()
-        filename = file.filename or ""
-
-        if filename.lower().endswith(".pdf"):
-            raw_text = extract_text_from_pdf(content_bytes)
-        else:
-            try:
-                raw_text = content_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                raw_text = content_bytes.decode("latin-1")
-
+        raw_text = await _extract_upload_text(file)
         if not raw_text.strip():
-            raise HTTPException(
-                status_code=400,
-                detail="Could not extract any text from the uploaded file.",
-            )
-
-        # Parse with unified LLM parser
-        structured_data = parse_resume(raw_text, mask=mask)
-
-        # Ingest, chunk, and embed
-        payload = ResumeIngestPayload(**structured_data)
-        return await ingest_resume(payload, db=db)
-
+            raise HTTPException(status_code=400, detail="Could not extract any text from the uploaded file.")
+        structured_data = await asyncio.to_thread(parse_resume, raw_text, mask)
+        return await persist_resume_pipeline(structured_data, db)
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in upload_resume_file: {e}", exc_info=True)
+        await db.rollback()
+        logger.error("upload-resume failed: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to process uploaded resume: {str(e)}",
@@ -199,15 +216,20 @@ async def upload_resume_file(
 @router.post(
     "/parse-resume",
     response_model=Dict[str, Any],
-    summary="Parse raw resume text into structured JSON",
+    summary="Parse raw resume text into structured JSON (Python LLM)",
 )
 async def parse_resume_endpoint(
-    raw_text: str = Body(..., media_type="text/plain", embed=True),
-    mask: bool = Query(default=False, description="Whether to mask PII"),
+    raw_text: str = Body(..., embed=True),
+    mask: bool = Query(default=False),
 ) -> Dict[str, Any]:
-    """Parses raw text of a resume into uniform structured JSON."""
     try:
-        return parse_resume(raw_text, mask=mask)
+        structured = await asyncio.to_thread(parse_resume, raw_text, mask)
+        return {
+            "status": "parsed",
+            "saved": False,
+            "data": structured,
+            "profile": build_validated_profile(structured),
+        }
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -216,12 +238,75 @@ async def parse_resume_endpoint(
 
 
 @router.get(
+    "/resumes",
+    response_model=Dict[str, Any],
+    summary="List saved resumes and their current candidate profiles",
+)
+async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    result = await db.execute(select(Resume).order_by(Resume.created_at.desc()))
+    resumes = result.scalars().all()
+    items = []
+    for resume in resumes:
+        chunk_count_res = await db.execute(
+            select(func.count(ResumeChunk.id)).where(ResumeChunk.resume_id == resume.id)
+        )
+        embedded_res = await db.execute(
+            select(func.count(ResumeChunk.id)).where(
+                ResumeChunk.resume_id == resume.id,
+                ResumeChunk.embedding.is_not(None),
+            )
+        )
+        current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
+        items.append({
+            "id": str(resume.id),
+            "name": resume.name,
+            "created_at": resume.created_at.isoformat() if resume.created_at else None,
+            "chunks_count": int(chunk_count_res.scalar() or 0),
+            "embeddings_count": int(embedded_res.scalar() or 0),
+            "profile": current_profile.to_dict() if current_profile else None,
+        })
+    return {"count": len(items), "resumes": items}
+
+
+@router.get(
+    "/candidate-profiles",
+    response_model=Dict[str, Any],
+    summary="List current approved candidate profiles",
+)
+async def list_candidate_profiles(
+    current_only: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    stmt = select(CandidateProfile).order_by(CandidateProfile.updated_at.desc())
+    if current_only:
+        stmt = stmt.where(CandidateProfile.is_current.is_(True))
+    result = await db.execute(stmt)
+    profiles = result.scalars().all()
+    return {
+        "count": len(profiles),
+        "profiles": [p.to_dict() for p in profiles],
+    }
+
+
+@router.get(
+    "/candidate-profiles/{profile_id}",
+    response_model=Dict[str, Any],
+    summary="Get one candidate profile",
+)
+async def get_candidate_profile(profile_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    result = await db.execute(select(CandidateProfile).where(CandidateProfile.id == profile_id))
+    profile = result.scalar_one_or_none()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Candidate profile not found")
+    return profile.to_dict()
+
+
+@router.get(
     "/resumes/{resume_id}",
     response_model=Dict[str, Any],
-    summary="Get candidate resume and all its chunks",
+    summary="Get candidate resume, current profile, and chunks",
 )
 async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    """Fetches candidate resume details and its generated chunks."""
     res = await db.execute(select(Resume).where(Resume.id == resume_id))
     resume = res.scalar_one_or_none()
     if not resume:
@@ -231,13 +316,16 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
         select(ResumeChunk).where(ResumeChunk.resume_id == resume_id)
     )
     chunks = chunks_res.scalars().all()
+    current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
 
     return {
         "id": str(resume.id),
         "name": resume.name,
         "created_at": resume.created_at.isoformat() if resume.created_at else None,
         "raw_parsed": resume.raw_parsed,
+        "profile": current_profile.to_dict() if current_profile else None,
         "chunks_count": len(chunks),
+        "embeddings_count": sum(1 for c in chunks if c.embedding is not None),
         "chunks": [
             {
                 "id": str(c.id),

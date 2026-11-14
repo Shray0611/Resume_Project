@@ -1,147 +1,168 @@
 """
 routers/jd_router.py
 ────────────────────
-FastAPI router for Job Description ingestion, LLM parsing, and embedding.
-
-Endpoints:
-  POST /api/v1/ingest-jd
-    - Accepts complete JSON Job Description (27+ fields + flags + requirements)
-    - Saves all scalar fields & suggested_flags into `jds`
-    - Batch embeds `embeddable_requirements` via Gemini with task_type='RETRIEVAL_QUERY'
-    - Saves 768-d vectors into `jd_requirements`
-    - Returns the uploaded JD structure in JSON format
-  POST /api/v1/parse-jd
-    - Parses raw Job Description text into structured Groq-compatible JSON using Gemini
-  GET /api/v1/jds/{jd_id}
-    - Retrieves full JSON format of an ingested JD
+Job Description parse (Python LLM), save, list, and embedding.
 """
 
+import asyncio
 import logging
 from typing import Dict, Any, List
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from db.session import get_db
 from db.models import JD, JDRequirement
-from schemas.llm_schemas import JDIngestPayload, JDIngestResponse
+from schemas.llm_schemas import JDIngestPayload
 from services.embedding import embed_batch
-from services.llm_parser import parse_jd
+from services.llm_parser import parse_jd, extract_text_from_pdf, normalize_jd_data
 
 logger = logging.getLogger("jd_ingestion")
 router = APIRouter(prefix="/api/v1", tags=["Job Descriptions"])
+
+
+async def _extract_upload_text(file: UploadFile) -> str:
+    content_bytes = await file.read()
+    filename = (file.filename or "").lower()
+    content_type = (file.content_type or "").lower()
+    if filename.endswith(".pdf") or "pdf" in content_type:
+        return await asyncio.to_thread(extract_text_from_pdf, content_bytes)
+    try:
+        return content_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return content_bytes.decode("latin-1")
+
+
+async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dict[str, Any]:
+    payload = JDIngestPayload(**normalize_jd_data(payload.model_dump()))
+    jd = JD(
+        title=payload.title,
+        company=payload.company,
+        industry=payload.industry,
+        funding_stage=payload.fundingStage,
+        company_size=payload.companySize,
+        company_website=payload.companyWebsite,
+        company_logo_url=payload.companyLogoUrl,
+        status=payload.status,
+        work_location=payload.workLocation,
+        location=payload.location,
+        salary_min=payload.salaryMin,
+        salary_max=payload.salaryMax,
+        currency=payload.currency,
+        equity_min=payload.equityMin,
+        equity_max=payload.equityMax,
+        job_category=payload.jobCategory,
+        employment_type=payload.employmentType,
+        yoe=payload.yoe,
+        positions=payload.positions,
+        h1b_sponsorship=payload.h1bSponsorship,
+        visa_sponsored=payload.h1bSponsorship,
+        interview_stages=payload.interviewStages,
+        responsibilities=payload.responsibilities,
+        requirements=payload.requirements,
+        benefits=payload.benefits,
+        responsibilities_html=payload.responsibilitiesHtml,
+        requirements_html=payload.requirementsHtml,
+        benefits_html=payload.benefitsHtml,
+        suggested_flags=payload.suggested_flags.model_dump(),
+        raw_payload=payload.model_dump(by_alias=True),
+    )
+    db.add(jd)
+    await db.flush()
+
+    req_texts: List[str] = [
+        req.strip()
+        for req in payload.embeddable_requirements
+        if req and req.strip()
+    ]
+    vectors_saved_count = 0
+
+    if req_texts:
+        logger.info(
+            "Batch embedding %s JD requirements for '%s' with RETRIEVAL_QUERY",
+            len(req_texts),
+            jd.title,
+        )
+        embeddings = await asyncio.to_thread(
+            embed_batch,
+            req_texts,
+            None,
+            768,
+            "RETRIEVAL_QUERY",
+        )
+        if len(embeddings) != len(req_texts):
+            raise RuntimeError(
+                f"Embedding count mismatch: {len(embeddings)} vectors for {len(req_texts)} requirements."
+            )
+        requirement_records = [
+            JDRequirement(
+                jd_id=jd.id,
+                text=text_str,
+                req_type="requirement",
+                type="requirement",
+                weight=1.0,
+                embedding=emb,
+            )
+            for text_str, emb in zip(req_texts, embeddings)
+        ]
+        db.add_all(requirement_records)
+        vectors_saved_count = len(requirement_records)
+
+    await db.commit()
+    await db.refresh(jd)
+
+    return {
+        "status": "success",
+        "message": "Job Description saved and requirement embeddings generated.",
+        "jd_id": str(jd.id),
+        "requirements_count": len(req_texts),
+        "vectors_generated": vectors_saved_count,
+        "data": jd.to_dict(),
+    }
+
+
+@router.post(
+    "/parse-jd-file",
+    response_model=Dict[str, Any],
+    summary="Parse a JD PDF/TXT with the Python LLM parser (does not save)",
+)
+async def parse_jd_file(file: UploadFile = File(...)) -> Dict[str, Any]:
+    try:
+        raw_text = await _extract_upload_text(file)
+        if not raw_text.strip():
+            raise HTTPException(status_code=400, detail="Could not extract any text from the uploaded file.")
+        structured = await asyncio.to_thread(parse_jd, raw_text)
+        return {
+            "status": "parsed",
+            "saved": False,
+            "file_name": file.filename,
+            "data": structured,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("parse-jd-file failed: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to parse Job Description: {str(e)}",
+        )
 
 
 @router.post(
     "/ingest-jd",
     response_model=Dict[str, Any],
     status_code=status.HTTP_201_CREATED,
-    summary="Ingest Job Description and embed strict requirements",
-    description=(
-        "Accepts a complete Groq-extracted Job Description payload, saves all core metadata "
-        "and suggested flags, batch embeds embeddable_requirements using Google Gemini "
-        "(model: gemini-embedding-2, 768-d, task_type: RETRIEVAL_QUERY), and saves the vectors "
-        "to the database."
-    ),
+    summary="Save Job Description and embed strict requirements",
 )
 async def ingest_jd(
     payload: JDIngestPayload,
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        # ── 2. Save Core Data & 3. Save Flags ────────────────────────
-        jd = JD(
-            title=payload.title,
-            company=payload.company,
-            industry=payload.industry,
-            funding_stage=payload.fundingStage,
-            company_size=payload.companySize,
-            company_website=payload.companyWebsite,
-            company_logo_url=payload.companyLogoUrl,
-            status=payload.status,
-            work_location=payload.workLocation,
-            location=payload.location,
-            salary_min=payload.salaryMin,
-            salary_max=payload.salaryMax,
-            currency=payload.currency,
-            equity_min=payload.equityMin,
-            equity_max=payload.equityMax,
-            job_category=payload.jobCategory,
-            employment_type=payload.employmentType,
-            yoe=payload.yoe,
-            positions=payload.positions,
-            h1b_sponsorship=payload.h1bSponsorship,
-            visa_sponsored=payload.h1bSponsorship,
-            interview_stages=payload.interviewStages,
-            responsibilities=payload.responsibilities,
-            requirements=payload.requirements,
-            benefits=payload.benefits,
-            responsibilities_html=payload.responsibilitiesHtml,
-            requirements_html=payload.requirementsHtml,
-            benefits_html=payload.benefitsHtml,
-            suggested_flags=payload.suggested_flags.model_dump(),
-            raw_payload=payload.model_dump(by_alias=True),
-        )
-
-        db.add(jd)
-        await db.flush()  # Generates jd.id
-
-        # ── 4. Prepare Vector Targets ────────────────────────────────
-        req_texts: List[str] = [
-            req.strip()
-            for req in payload.embeddable_requirements
-            if req and req.strip()
-        ]
-
-        vectors_saved_count = 0
-
-        # ── 5. Batch Embed & 6. Save Vectors ─────────────────────────
-        if req_texts:
-            logger.info(
-                f"Batch embedding {len(req_texts)} requirements for JD '{jd.title}' with Gemini"
-            )
-            embeddings = embed_batch(
-                texts=req_texts,
-                model="gemini-embedding-2",
-                dimensions=768,
-                task_type="RETRIEVAL_QUERY",
-            )
-
-            # Insert vectors into jd_requirements table
-            requirement_records = []
-            for text_str, emb in zip(req_texts, embeddings):
-                req_obj = JDRequirement(
-                    jd_id=jd.id,
-                    text=text_str,
-                    req_type="requirement",
-                    type="requirement",
-                    weight=1.0,
-                    embedding=emb,
-                )
-                requirement_records.append(req_obj)
-
-            db.add_all(requirement_records)
-            vectors_saved_count = len(requirement_records)
-
-        # Commit entire transaction
-        await db.commit()
-        await db.refresh(jd)
-
-        # Return full JSON format of JD after uploading
-        uploaded_jd_json = jd.to_dict()
-
-        return {
-            "status": "success",
-            "message": "Job Description ingested and embeddings generated successfully.",
-            "jd_id": str(jd.id),
-            "requirements_count": len(req_texts),
-            "vectors_generated": vectors_saved_count,
-            "data": uploaded_jd_json,
-        }
-
+        return await persist_jd_pipeline(payload, db)
     except Exception as e:
         await db.rollback()
-        logger.error(f"Error ingesting Job Description: {str(e)}", exc_info=True)
+        logger.error("Error ingesting Job Description: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to ingest Job Description: {str(e)}",
@@ -151,15 +172,18 @@ async def ingest_jd(
 @router.post(
     "/parse-jd",
     response_model=Dict[str, Any],
-    summary="Parse raw Job Description text into structured JSON",
+    summary="Parse raw Job Description text into structured JSON (Python LLM)",
 )
 async def parse_jd_endpoint(
-    raw_text: str = Body(..., media_type="text/plain", embed=True),
+    raw_text: str = Body(..., embed=True),
 ) -> Dict[str, Any]:
-    """Parses raw text of a Job Description into structured JSON via Gemini LLM."""
     try:
-        structured_json = parse_jd(raw_text)
-        return structured_json
+        structured_json = await asyncio.to_thread(parse_jd, raw_text)
+        return {
+            "status": "parsed",
+            "saved": False,
+            "data": structured_json,
+        }
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -168,14 +192,44 @@ async def parse_jd_endpoint(
 
 
 @router.get(
+    "/jds",
+    response_model=Dict[str, Any],
+    summary="List saved Job Descriptions",
+)
+async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    result = await db.execute(select(JD).order_by(JD.created_at.desc()))
+    jds = result.scalars().all()
+    items = []
+    for jd in jds:
+        req_count = await db.execute(
+            select(func.count(JDRequirement.id)).where(JDRequirement.jd_id == jd.id)
+        )
+        emb_count = await db.execute(
+            select(func.count(JDRequirement.id)).where(
+                JDRequirement.jd_id == jd.id,
+                JDRequirement.embedding.is_not(None),
+            )
+        )
+        data = jd.to_dict()
+        data["requirements_count"] = int(req_count.scalar() or 0)
+        data["embeddings_count"] = int(emb_count.scalar() or 0)
+        items.append(data)
+    return {"count": len(items), "jds": items}
+
+
+@router.get(
     "/jds/{jd_id}",
     response_model=Dict[str, Any],
     summary="Get single ingested Job Description",
 )
 async def get_jd(jd_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    """Retrieve full JSON format of an ingested JD by its ID."""
     result = await db.execute(select(JD).where(JD.id == jd_id))
     jd = result.scalar_one_or_none()
     if not jd:
         raise HTTPException(status_code=404, detail="Job Description not found")
-    return jd.to_dict()
+    data = jd.to_dict()
+    reqs = (await db.execute(select(JDRequirement).where(JDRequirement.jd_id == jd.id))).scalars().all()
+    data["requirements_count"] = len(reqs)
+    data["embeddings_count"] = sum(1 for r in reqs if r.embedding is not None)
+    data["embeddable_requirements"] = [r.text for r in reqs]
+    return data

@@ -121,10 +121,16 @@ class ResumeIngestPayload(BaseModel):
     name: Optional[str] = Field(default=None, description="Candidate name")
     email: Optional[str] = Field(default=None)
     phone: Optional[str] = Field(default=None)
+    contact: Optional[Dict[str, Any]] = Field(default=None)
     summary: Optional[str] = Field(default=None, description="Professional summary")
+    professional_summary: Optional[str] = Field(default=None)
     skills: Optional[Union[List[str], Dict[str, Any], str]] = Field(default=None)
     experience: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    education: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    achievements_and_awards: Optional[List[Any]] = Field(default_factory=list)
+    awards: Optional[List[Any]] = Field(default=None)
     projects: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    certifications: Optional[List[Any]] = Field(default_factory=list)
     raw_text: Optional[str] = Field(
         default=None,
         description="Optional raw resume text to auto-parse with LLM if structured fields are absent."
@@ -149,6 +155,10 @@ class MatchRequest(BaseModel):
     resume_id: str = Field(..., description="UUID of the candidate resume")
 
 
+class MatchJdRequest(BaseModel):
+    jd_id: str = Field(..., description="UUID of the ingested Job Description")
+
+
 class RequirementMatchDetail(BaseModel):
     requirement_id: str
     requirement_text: str
@@ -160,13 +170,31 @@ class RequirementMatchDetail(BaseModel):
 
 
 class MatchResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     jd_id: str
     resume_id: str
+    profile_id: Optional[str] = None
     candidate_name: str
+    candidate_email: Optional[str] = None
     job_title: str
     company: str
     raw_average: float
     match_percentage: float
     passed: bool
     total_requirements: int
+    matched_requirements: int = 0
     matches: List[RequirementMatchDetail]
+    message: Optional[str] = None
+    rank: Optional[int] = None
+
+
+class RankCandidatesResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    jd_id: str
+    job_title: str
+    company: str
+    candidates_evaluated: int
+    passed_count: int
+    rankings: List[MatchResponse]

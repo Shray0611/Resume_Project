@@ -94,4 +94,31 @@ async def init_db() -> None:
             )
         )
 
-    print("✅  Database initialized — extension, tables, Phase 2 columns, and HNSW indexes ready.")
+        # ── 6. Candidate profile supporting indexes ──────────
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_candidate_profiles_resume_id
+                ON candidate_profiles (resume_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_candidate_profiles_candidate_key
+                ON candidate_profiles (candidate_key)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_candidate_profiles_one_current
+                ON candidate_profiles (candidate_key)
+                WHERE is_current IS TRUE
+                """
+            )
+        )
+
+    print("✅  Database initialized — extension, tables, candidate_profiles, and HNSW indexes ready.")

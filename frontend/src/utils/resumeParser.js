@@ -38,6 +38,7 @@ export const extractTextFromPDF = async (file) => {
       const pageText = textContent.items.map(item => item.str).join(' ');
       fullText += pageText + '\n\n';
     }
+    console.log(fullText)
     
     return fullText.trim();
   } catch (error) {

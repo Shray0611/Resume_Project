@@ -15,11 +15,11 @@ Calculates candidate match percentage against a Job Description by:
 6. Returning match percentage, pass/fail status (>= 50%), and requirement breakdown.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
-from db.models import JD, JDRequirement, Resume, ResumeChunk
+from db.models import JD, JDRequirement, Resume, CandidateProfile
 
 
 async def calculate_match(
@@ -52,13 +52,16 @@ async def calculate_match(
         return {
             "jd_id": str(jd_id),
             "resume_id": str(resume_id),
+            "profile_id": None,
             "candidate_name": resume.name,
+            "candidate_email": None,
             "job_title": jd.title,
             "company": jd.company,
             "raw_average": 0.0,
             "match_percentage": 0.0,
             "passed": False,
             "total_requirements": 0,
+            "matched_requirements": 0,
             "matches": [],
             "message": "No embeddable requirements found for this Job Description.",
         }
@@ -152,16 +155,59 @@ async def calculate_match(
     # ── 8. Return final results ──────────────────────────────
     passed = bool(match_percentage >= 50.0)
 
+    profile_res = await db.execute(
+        select(CandidateProfile).where(
+            CandidateProfile.resume_id == resume_id,
+            CandidateProfile.is_current.is_(True),
+        )
+    )
+    profile = profile_res.scalar_one_or_none()
+
     return {
         "jd_id": str(jd_id),
         "resume_id": str(resume_id),
-        "candidate_name": resume.name,
+        "profile_id": str(profile.id) if profile else None,
+        "candidate_name": (profile.full_name if profile else resume.name),
+        "candidate_email": (profile.email if profile else None),
         "job_title": jd.title,
         "company": jd.company,
         "raw_average": round(raw_average, 4),
         "match_percentage": match_percentage,
         "passed": passed,
         "total_requirements": len(requirements),
+        "matched_requirements": sum(
+            1 for m in matches_breakdown if m["similarity_score"] >= 0.45
+        ),
         "matches": matches_breakdown,
+    }
+
+
+async def rank_candidates_for_jd(
+    jd_id: UUID | str,
+    db: AsyncSession,
+) -> Dict[str, Any]:
+    """Score every saved resume against one Job Description."""
+    jd_res = await db.execute(select(JD).where(JD.id == jd_id))
+    jd = jd_res.scalar_one_or_none()
+    if not jd:
+        raise ValueError(f"Job Description with id '{jd_id}' not found.")
+
+    resumes = (await db.execute(select(Resume).order_by(Resume.created_at.desc()))).scalars().all()
+    rankings: List[Dict[str, Any]] = []
+    for resume in resumes:
+        result = await calculate_match(jd_id=jd.id, resume_id=resume.id, db=db)
+        rankings.append(result)
+
+    rankings.sort(key=lambda row: row.get("match_percentage", 0.0), reverse=True)
+    for idx, row in enumerate(rankings, start=1):
+        row["rank"] = idx
+
+    return {
+        "jd_id": str(jd.id),
+        "job_title": jd.title,
+        "company": jd.company,
+        "candidates_evaluated": len(rankings),
+        "passed_count": sum(1 for r in rankings if r.get("passed")),
+        "rankings": rankings,
     }
 

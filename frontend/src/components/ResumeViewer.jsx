@@ -2,9 +2,28 @@ import React, { useState } from 'react';
 import MaskedField from './MaskedField';
 import Section from './Section';
 
-const ResumeViewer = ({ data, maskedData, fileName, onReset }) => {
+const formatAchievement = (item) => {
+  if (!item) return '';
+  if (typeof item === 'string') return item;
+  const bits = [item.title || item.name, item.issuer, item.year].filter(Boolean);
+  const head = bits.join(' — ');
+  return item.description ? `${head}${head ? ': ' : ''}${item.description}` : head;
+};
+
+const formatCert = (item) => {
+  if (!item) return '';
+  if (typeof item === 'string') return item;
+  const bits = [item.name || item.title, item.issuer, item.year].filter(Boolean);
+  return bits.join(' — ');
+};
+
+const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
   const [showOriginal, setShowOriginal] = useState(false);
-  const displayData = showOriginal ? data : maskedData;
+  const displayData = showOriginal ? data : (maskedData || data);
+  const summary = displayData.professional_summary || displayData.summary;
+  const achievements = displayData.achievements_and_awards || displayData.awards || [];
+  const certifications = displayData.certifications || [];
+  const projects = displayData.projects || [];
 
   return (
     <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-slate-200">
@@ -54,10 +73,10 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset }) => {
             <MaskedField label="Email" value={displayData.contact?.email || 'Not found'} isMasked={!showOriginal} />
             <MaskedField label="Location" value={displayData.contact?.location || 'Not found'} isMasked={false} />
           </div>
-          {displayData.summary && (
+          {summary && (
             <div className="mt-3">
               <p className="text-xs text-slate-400">Professional Summary</p>
-              <p className="text-sm text-slate-700">{displayData.summary}</p>
+              <p className="text-sm text-slate-700">{summary}</p>
             </div>
           )}
         </div>
@@ -118,33 +137,43 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset }) => {
           )}
         </Section>
 
-        {/* Projects */}
-        <Section title="Projects">
-          {displayData.projects && displayData.projects.length > 0 ? (
-            displayData.projects.map((proj, idx) => (
+        {projects.length > 0 && (
+          <Section title="Projects">
+            {projects.map((proj, idx) => (
               <div key={idx} className="border-l-2 border-indigo-200 pl-4 py-1 mb-3 last:mb-0">
                 <p className="font-semibold text-slate-800">{proj.name || 'Project'}</p>
-                {proj.tech && <p className="text-xs text-slate-400">{proj.tech}</p>}
+                {(proj.tech || proj.tech_stack) && (
+                  <p className="text-xs text-slate-400">{proj.tech || proj.tech_stack}</p>
+                )}
                 <p className="text-sm text-slate-600 mt-1">{proj.description || ''}</p>
               </div>
-            ))
-          ) : (
-            <p className="text-slate-400 text-sm">No project information found</p>
-          )}
-        </Section>
+            ))}
+          </Section>
+        )}
 
-        {/* Awards */}
-        <Section title="Awards & Achievements">
-          {displayData.awards && displayData.awards.length > 0 ? (
+        {certifications.length > 0 && (
+          <Section title="Certifications">
             <ul className="list-disc list-inside text-sm text-slate-600 space-y-1">
-              {displayData.awards.map((award, idx) => (
-                <li key={idx}>{award}</li>
+              {certifications.map((cert, idx) => (
+                <li key={idx}>{formatCert(cert)}</li>
+              ))}
+            </ul>
+          </Section>
+        )}
+
+        <Section title="Achievements & Awards">
+          {achievements.length > 0 ? (
+            <ul className="list-disc list-inside text-sm text-slate-600 space-y-1">
+              {achievements.map((award, idx) => (
+                <li key={idx}>{formatAchievement(award)}</li>
               ))}
             </ul>
           ) : (
-            <p className="text-slate-400 text-sm">No awards information found</p>
+            <p className="text-slate-400 text-sm">No awards or achievements found</p>
           )}
         </Section>
+
+        {footer}
       </div>
     </div>
   );

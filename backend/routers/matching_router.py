@@ -19,8 +19,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
-from schemas.llm_schemas import MatchRequest, MatchResponse
-from services.matching_engine import calculate_match
+from schemas.llm_schemas import MatchRequest, MatchResponse, RankCandidatesResponse, MatchJdRequest
+from services.matching_engine import calculate_match, rank_candidates_for_jd
+from sqlalchemy import select, func
+from db.models import Resume, JD, ResumeChunk, JDRequirement, CandidateProfile
 
 logger = logging.getLogger("matching_router")
 router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
@@ -87,4 +89,76 @@ async def match_candidate_get(
             status_code=500,
             detail=f"Matching calculation failed: {str(e)}",
         )
+
+
+@router.post(
+    "/match-jd",
+    response_model=RankCandidatesResponse,
+    summary="Rank every saved candidate against one Job Description",
+)
+async def match_all_candidates(
+    payload: MatchJdRequest,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        return await rank_candidates_for_jd(jd_id=payload.jd_id, db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error("Error ranking candidates: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Matching calculation failed: {str(e)}",
+        )
+
+
+@router.get(
+    "/jds/{jd_id}/rankings",
+    response_model=RankCandidatesResponse,
+    summary="Rank every saved candidate against one Job Description",
+)
+async def match_all_candidates_get(
+    jd_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        return await rank_candidates_for_jd(jd_id=jd_id, db=db)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error("Error ranking candidates: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Matching calculation failed: {str(e)}",
+        )
+
+
+@router.get(
+    "/dashboard",
+    response_model=Dict[str, Any],
+    summary="Overview counts for dashboards",
+)
+async def dashboard_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    resumes = await db.execute(select(func.count(Resume.id)))
+    jds = await db.execute(select(func.count(JD.id)))
+    profiles = await db.execute(
+        select(func.count(CandidateProfile.id)).where(CandidateProfile.is_current.is_(True))
+    )
+    chunks = await db.execute(select(func.count(ResumeChunk.id)))
+    chunk_emb = await db.execute(
+        select(func.count(ResumeChunk.id)).where(ResumeChunk.embedding.is_not(None))
+    )
+    reqs = await db.execute(select(func.count(JDRequirement.id)))
+    req_emb = await db.execute(
+        select(func.count(JDRequirement.id)).where(JDRequirement.embedding.is_not(None))
+    )
+    return {
+        "resumes": int(resumes.scalar() or 0),
+        "jds": int(jds.scalar() or 0),
+        "current_profiles": int(profiles.scalar() or 0),
+        "resume_chunks": int(chunks.scalar() or 0),
+        "chunks_with_embeddings": int(chunk_emb.scalar() or 0),
+        "jd_requirements": int(reqs.scalar() or 0),
+        "requirements_with_embeddings": int(req_emb.scalar() or 0),
+    }
 

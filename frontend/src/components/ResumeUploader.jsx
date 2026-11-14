@@ -1,14 +1,15 @@
 import React, { useRef, useState } from 'react';
 
-const ResumeUploader = ({ onUpload, isLoading }) => {
+const ResumeUploader = ({ onUpload, isLoading, accept = '.pdf,.txt', title, hint }) => {
   const fileInputRef = useRef(null);
   const [fileInfo, setFileInfo] = useState(null);
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
     if (file) {
-      if (file.type !== 'application/pdf') {
-        alert('Please upload a PDF file.');
+      const okType = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.txt') || file.name.toLowerCase().endsWith('.pdf');
+      if (!okType) {
+        alert('Please upload a PDF or TXT file.');
         return;
       }
       if (file.size > 10 * 1024 * 1024) {
@@ -27,8 +28,9 @@ const ResumeUploader = ({ onUpload, isLoading }) => {
     e.preventDefault();
     const file = e.dataTransfer.files[0];
     if (file) {
-      if (file.type !== 'application/pdf') {
-        alert('Please upload a PDF file.');
+      const okType = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.txt') || file.name.toLowerCase().endsWith('.pdf');
+      if (!okType) {
+        alert('Please upload a PDF or TXT file.');
         return;
       }
       if (file.size > 10 * 1024 * 1024) {
@@ -60,10 +62,10 @@ const ResumeUploader = ({ onUpload, isLoading }) => {
           </svg>
         </div>
         <div>
-          <p className="text-lg font-medium text-slate-700">Drop your resume PDF here</p>
+          <p className="text-lg font-medium text-slate-700">{title || 'Drop a PDF or TXT file here'}</p>
           <p className="text-sm text-slate-400 mt-1">or click to browse files</p>
-          <p className="text-xs text-slate-400 mt-1">PDF format only • Max 10MB</p>
-          <p className="text-xs text-indigo-500 mt-2">🤖 AI-powered extraction with Llama</p>
+          <p className="text-xs text-slate-400 mt-1">{hint || 'PDF or TXT • Max 10MB'}</p>
+          <p className="text-xs text-indigo-500 mt-2">Parsed by the Python LLM service</p>
         </div>
         
         {fileInfo && (
@@ -76,7 +78,7 @@ const ResumeUploader = ({ onUpload, isLoading }) => {
         <input 
           ref={fileInputRef}
           type="file" 
-          accept=".pdf"
+          accept={accept}
           onChange={handleFileChange}
           className="hidden"
         />
@@ -95,7 +97,7 @@ const ResumeUploader = ({ onUpload, isLoading }) => {
               Processing...
             </>
           ) : (
-            'Choose PDF'
+            'Choose file'
           )}
         </button>
       </div>

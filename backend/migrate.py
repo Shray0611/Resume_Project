@@ -37,9 +37,11 @@ async def main():
         print("  - jd_requirements (id, jd_id, text, req_type, weight, embedding vector(768))")
         print("  - resumes (id, name, raw_parsed, created_at)")
         print("  - resume_chunks (id, resume_id, chunk_type, chunk_text, embedding vector(768))")
+        print("  - candidate_profiles (structured validated profile, one current approved per candidate)")
         print("Indexes:")
         print("  - ix_jd_requirements_embedding (HNSW, vector_cosine_ops)")
         print("  - ix_resume_chunks_embedding (HNSW, vector_cosine_ops)")
+        print("  - ux_candidate_profiles_one_current (unique current profile per candidate_key)")
     except Exception as e:
         print(f"\n❌ Migration failed with error:\n{e}")
         sys.exit(1)

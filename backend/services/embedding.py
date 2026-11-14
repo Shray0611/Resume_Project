@@ -2,13 +2,18 @@
 services/embedding.py
 ─────────────────────
 Service for generating 768-dimensional vector embeddings using
-Google Gemini (model: 'gemini-embedding-2').
+Google Gemini.
 
-Uses the official `google-genai` SDK and pulls GEMINI_API_KEY from .env.
+JD requirements use task_type="RETRIEVAL_QUERY".
+Resume chunks use task_type="RETRIEVAL_DOCUMENT".
+
+Vectors are L2-normalized so pgvector cosine distance (<=>) is stable
+when output dimensionality is reduced to 768.
 """
 
+import math
 import os
-from typing import List
+from typing import List, Sequence
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -16,6 +21,13 @@ from google.genai import types
 load_dotenv()
 
 API_KEY = os.getenv("GEMINI_API_KEY")
+EMBEDDING_MODELS = [
+    os.getenv("GEMINI_EMBEDDING_MODEL") or "gemini-embedding-2",
+    "gemini-embedding-001",
+    "text-embedding-004",
+]
+EMBEDDING_DIM = 768
+BATCH_SIZE = 32
 
 _client: genai.Client | None = None
 
@@ -31,64 +43,113 @@ def get_genai_client() -> genai.Client:
     return _client
 
 
-def embed_text(
-    text: str,
-    model: str = "gemini-embedding-2",
-    dimensions: int = 768,
-    task_type: str = "RETRIEVAL_QUERY",
-) -> List[float]:
-    """
-    Generate a strictly 768-dimensional embedding for a single string.
-    """
-    client = get_genai_client()
-    config = types.EmbedContentConfig(
-        task_type=task_type,
-        output_dimensionality=dimensions,
-    )
-
-    result = client.models.embed_content(
-        model=model,
-        contents=text,
-        config=config,
-    )
-    if result.embeddings:
-        return result.embeddings[0].values
-    return []
+def l2_normalize(vector: Sequence[float]) -> List[float]:
+    values = [float(x) for x in vector]
+    norm = math.sqrt(sum(x * x for x in values))
+    if norm == 0:
+        return values
+    return [x / norm for x in values]
 
 
-def embed_batch(
+def _validate_vector(vector: Sequence[float], dimensions: int = EMBEDDING_DIM) -> List[float]:
+    if vector is None:
+        raise ValueError("Embedding API returned an empty vector.")
+    values = [float(x) for x in vector]
+    if len(values) != dimensions:
+        raise ValueError(
+            f"Expected {dimensions}-d embedding, received {len(values)} dimensions."
+        )
+    return l2_normalize(values)
+
+
+def _embed_batch_with_model(
     texts: List[str],
-    model: str = "gemini-embedding-2",
-    dimensions: int = 768,
-    task_type: str = "RETRIEVAL_QUERY",
+    model: str,
+    dimensions: int,
+    task_type: str,
 ) -> List[List[float]]:
-    """
-    Send a specific list of requirement strings to the Google Gemini API
-    in a single batch request to prevent rate limits.
-    Each string is mapped to a Content object so Gemini returns 1 embedding per string.
-    Strictly sets output_dimensionality=768 and task_type="RETRIEVAL_QUERY".
-    """
-    if not texts:
-        return []
-
     client = get_genai_client()
     config = types.EmbedContentConfig(
         task_type=task_type,
         output_dimensionality=dimensions,
     )
-
-    # In google-genai SDK, passing a list of Content objects treats each as a distinct item in the batch
-    contents = [
-        types.Content(parts=[types.Part.from_text(text=t)])
-        for t in texts
-    ]
-
+    contents = [types.Content(parts=[types.Part.from_text(text=t)]) for t in texts]
     result = client.models.embed_content(
         model=model,
         contents=contents,
         config=config,
     )
+    if not result.embeddings or len(result.embeddings) != len(texts):
+        raise ValueError(
+            f"Gemini returned {len(result.embeddings or [])} embeddings for {len(texts)} texts."
+        )
+    return [_validate_vector(emb.values, dimensions) for emb in result.embeddings]
 
-    if result.embeddings:
-        return [emb.values for emb in result.embeddings]
-    return []
+
+def embed_text(
+    text: str,
+    model: str | None = None,
+    dimensions: int = EMBEDDING_DIM,
+    task_type: str = "RETRIEVAL_QUERY",
+) -> List[float]:
+    """Generate a strictly 768-dimensional L2-normalized embedding for a single string."""
+    vectors = embed_batch(
+        texts=[text],
+        model=model,
+        dimensions=dimensions,
+        task_type=task_type,
+    )
+    return vectors[0] if vectors else []
+
+
+def embed_batch(
+    texts: List[str],
+    model: str | None = None,
+    dimensions: int = EMBEDDING_DIM,
+    task_type: str = "RETRIEVAL_QUERY",
+) -> List[List[float]]:
+    """
+    Embed a list of strings as individual 768-d vectors.
+    Batches requests to stay under Gemini content limits and retries
+    with fallback embedding models if the primary model is unavailable.
+    """
+    cleaned = [str(t).strip() or "." for t in texts]
+    if not cleaned:
+        return []
+
+    models = [model] if model else []
+    for candidate in EMBEDDING_MODELS:
+        if candidate and candidate not in models:
+            models.append(candidate)
+
+    last_err: Exception | None = None
+    all_vectors: List[List[float]] = []
+
+    for start in range(0, len(cleaned), BATCH_SIZE):
+        batch = cleaned[start:start + BATCH_SIZE]
+        embedded = False
+        for m in models:
+            try:
+                all_vectors.extend(
+                    _embed_batch_with_model(
+                        texts=batch,
+                        model=m,
+                        dimensions=dimensions,
+                        task_type=task_type,
+                    )
+                )
+                embedded = True
+                break
+            except Exception as e:
+                last_err = e
+                continue
+        if not embedded:
+            raise RuntimeError(
+                f"Failed to generate embeddings. Last error: {last_err}"
+            )
+
+    if len(all_vectors) != len(cleaned):
+        raise RuntimeError(
+            f"Embedding count mismatch: expected {len(cleaned)}, got {len(all_vectors)}."
+        )
+    return all_vectors
