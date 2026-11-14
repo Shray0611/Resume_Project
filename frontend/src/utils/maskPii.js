@@ -34,24 +34,65 @@ export function maskPII(data) {
   return maskedData;
 }
 
-export function profileToViewerData(profileOrParsed) {
-  if (!profileOrParsed) return null;
-  const src = profileOrParsed.profile_json || profileOrParsed;
+function asItemList(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.filter((item) => item != null && item !== '');
+  if (typeof value === 'string' && value.trim()) return [value.trim()];
+  if (typeof value === 'object') {
+    if (Array.isArray(value.items)) return value.items;
+    if (value.name || value.title) return [value];
+  }
+  return [];
+}
+
+function firstNonEmptyList(...values) {
+  for (const value of values) {
+    const list = asItemList(value);
+    if (list.length) return list;
+  }
+  return [];
+}
+
+export function profileToViewerData(profileOrParsed, fallback) {
+  if (!profileOrParsed && !fallback) return null;
+  const primary = profileOrParsed || {};
+  const extra = fallback || {};
+  const nested = primary.profile_json && typeof primary.profile_json === 'object'
+    ? primary.profile_json
+    : {};
+  const extraNested = extra.profile_json && typeof extra.profile_json === 'object'
+    ? extra.profile_json
+    : extra;
+  const src = { ...nested, ...extraNested, ...extra, ...primary };
   return {
-    name: src.name || src.full_name || profileOrParsed.full_name || 'Candidate',
-    contact: src.contact || {
-      phone: src.phone || profileOrParsed.phone || '',
-      email: src.email || profileOrParsed.email || '',
-      location: src.location || profileOrParsed.location || '',
+    name: src.name || src.full_name || primary.full_name || nested.name || 'Candidate',
+    contact: src.contact || nested.contact || extra.contact || {
+      phone: src.phone || primary.phone || extra.phone || '',
+      email: src.email || primary.email || extra.email || '',
+      location: src.location || primary.location || extra.location || '',
     },
-    summary: src.professional_summary || src.summary || '',
-    professional_summary: src.professional_summary || src.summary || '',
-    education: src.education || [],
-    skills: src.skills || [],
-    experience: src.experience || [],
-    projects: src.projects || [],
-    certifications: src.certifications || [],
-    achievements_and_awards: src.achievements_and_awards || src.awards || [],
-    awards: src.awards || [],
+    summary: src.professional_summary || src.summary || nested.professional_summary || '',
+    professional_summary: src.professional_summary || src.summary || nested.professional_summary || '',
+    education: src.education || nested.education || extra.education || [],
+    skills: src.skills || nested.skills || extra.skills || [],
+    experience: src.experience || nested.experience || extra.experience || [],
+    projects: firstNonEmptyList(src.projects, nested.projects, extra.projects, extraNested.projects),
+    certifications: firstNonEmptyList(
+      primary.certifications,
+      nested.certifications,
+      extra.certifications,
+      extraNested.certifications,
+      primary.certificates,
+      extra.certificates,
+      primary.licenses,
+      extra.licenses,
+    ),
+    achievements_and_awards: firstNonEmptyList(
+      src.achievements_and_awards,
+      nested.achievements_and_awards,
+      extra.achievements_and_awards,
+      extra.awards,
+    ),
+    awards: firstNonEmptyList(src.awards, extra.awards),
   };
 }

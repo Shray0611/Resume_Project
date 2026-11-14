@@ -13,8 +13,9 @@ const formatAchievement = (item) => {
 const formatCert = (item) => {
   if (!item) return '';
   if (typeof item === 'string') return item;
-  const bits = [item.name || item.title, item.issuer, item.year].filter(Boolean);
-  return bits.join(' — ');
+  const bits = [item.name || item.title || item.certification, item.issuer, item.year].filter(Boolean);
+  const head = bits.join(' — ');
+  return item.credential_id ? `${head}${head ? ' · ' : ''}ID ${item.credential_id}` : head;
 };
 
 const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
@@ -151,15 +152,17 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
           </Section>
         )}
 
-        {certifications.length > 0 && (
-          <Section title="Certifications">
+        <Section title="Certifications">
+          {certifications.length > 0 ? (
             <ul className="list-disc list-inside text-sm text-slate-600 space-y-1">
               {certifications.map((cert, idx) => (
                 <li key={idx}>{formatCert(cert)}</li>
               ))}
             </ul>
-          </Section>
-        )}
+          ) : (
+            <p className="text-slate-400 text-sm">No certifications found</p>
+          )}
+        </Section>
 
         <Section title="Achievements & Awards">
           {achievements.length > 0 ? (

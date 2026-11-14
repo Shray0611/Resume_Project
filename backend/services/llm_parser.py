@@ -15,7 +15,7 @@ import io
 import re
 import json
 import logging
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Tuple, Union
 from dotenv import load_dotenv
 from groq import Groq
 import pypdf
@@ -135,10 +135,10 @@ Return a JSON object with this exact structure:
 }}
 
 Rules:
-1. professional_summary, experience, skills, education, and achievements_and_awards are required keys. Use empty string / empty arrays when the resume has no evidence.
+1. professional_summary, experience, skills, education, achievements_and_awards, projects, and certifications are required keys. Use empty string / empty arrays when the resume has no evidence.
 2. Combine honors, awards, scholarships, publications, competitions, and notable achievements into achievements_and_awards only. Do not duplicate them under experience unless they are job bullets.
 3. Include projects ONLY if the resume lists real projects. Otherwise return [].
-4. Include certifications ONLY if the resume lists real certifications/licenses. Otherwise return [].
+4. Always include a "certifications" array. Extract every certification, license, accreditation, or professional credential from sections named Certifications, Certificates, Licenses, or similar, and from lines such as "AWS Certified …" or "PMP". Do NOT put certifications in achievements_and_awards, education, or skills. If none exist, return [].
 5. Every experience item must split responsibilities into individual `bullets` strings. Never leave multiple bullets in one string.
 6. skills must be a flat array of distinct skill strings (languages, frameworks, tools, domains). Deduplicate.
 7. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
@@ -276,7 +276,7 @@ def parse_resume(
 
     user_prompt = RESUME_PROMPT_TEMPLATE.format(text=raw_text)
     data = _call_groq_json(RESUME_PROMPT_SYSTEM, user_prompt)
-    normalized = normalize_resume_data(data)
+    normalized = normalize_resume_data(data, raw_text=raw_text)
 
     if mask:
         return mask_pii(normalized)
@@ -424,26 +424,217 @@ def _normalize_projects(raw_proj: Any) -> List[Dict[str, Any]]:
     return clean_proj
 
 
+_CERT_SOURCE_KEYS = (
+    "certifications",
+    "certificates",
+    "certificate",
+    "licenses",
+    "licences",
+    "professional_certifications",
+    "licenses_and_certifications",
+    "certifications_and_licenses",
+    "accreditations",
+)
+
+_CERT_HINT = re.compile(
+    r"(?i)\b("
+    r"certifi(?:ed|cation|cate)s?|"
+    r"licen[cs]e[ds]?|"
+    r"accreditation|"
+    r"aws\s+certified|microsoft\s+certified|google\s+certified|"
+    r"comptia|pmp\b|cissp|ccna|ccnp|cka\b|ckad\b|cfa\b|cpa\b|"
+    r"scrum\s+master|professional\s+scrum|"
+    r"coursera|udacity"
+    r")\b"
+)
+_NOT_CERT = re.compile(
+    r"(?i)\b(certificate of (appreciation|participation)|high school|"
+    r"birth certificate|employee of the year)\b"
+)
+_CERT_SECTION_HEADING = re.compile(
+    r"(?im)^\s*(?:professional\s+)?(?:certifications?|certificates?|"
+    r"licenses?(?:\s+(?:and|&)\s+certifications?)?|licences?|accreditations?)\s*:?\s*(.*)$"
+)
+_OTHER_SECTION_HEADING = re.compile(
+    r"(?im)^\s*(?:professional\s+summary|summary|objective|"
+    r"work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|"
+    r"education|academic(?:\s+background)?|"
+    r"skills|technical\s+skills|core\s+competencies|"
+    r"projects|personal\s+projects|"
+    r"awards|achievements|honors(?:\s+and\s+awards)?|"
+    r"publications|languages|interests|references)\s*:?\s*$"
+)
+
+
+def _looks_like_certification(text: str) -> bool:
+    value = (text or "").strip()
+    if not value or _NOT_CERT.search(value):
+        return False
+    return bool(_CERT_HINT.search(value))
+
+
+def _split_cert_line(text: str) -> List[str]:
+    value = re.sub(r"^[\s•\-\*\u2022]+", "", (text or "").strip())
+    if not value:
+        return []
+    parts = re.split(r"\s*[;|]\s*|\s{2,}|\s+/\s+", value)
+    cleaned = [re.sub(r"^[\s•\-\*,]+", "", p).strip(" .") for p in parts]
+    return [p for p in cleaned if p]
+
+
+def _cert_from_text(text: str, issuer: str = "", year: str = "", credential_id: str = "") -> Optional[Dict[str, Any]]:
+    name = re.sub(r"^[\s•\-\*\u2022]+", "", (text or "").strip()).strip(" .")
+    name = re.sub(r"(?i)^(certifications?|certificates?|licenses?)\s*:\s*", "", name).strip()
+    if not name:
+        return None
+    return {
+        "name": name,
+        "issuer": str(issuer or "").strip(),
+        "year": str(year or "").strip(),
+        "credential_id": str(credential_id or "").strip(),
+    }
+
+
+def _cert_key(item: Dict[str, Any]) -> str:
+    return re.sub(r"\s+", " ", str(item.get("name") or "").strip().lower())
+
+
+def _merge_certifications(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    merged: List[Dict[str, Any]] = []
+    seen = set()
+    for group in groups:
+        for item in group or []:
+            key = _cert_key(item)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+def _collect_raw_cert_sources(data: Dict[str, Any]) -> Any:
+    collected: List[Any] = []
+    for key in _CERT_SOURCE_KEYS:
+        value = data.get(key)
+        if value in (None, "", [], {}):
+            continue
+        if isinstance(value, list):
+            collected.extend(value)
+        else:
+            collected.append(value)
+    return collected
+
+
+def _extract_certifications_from_text(raw_text: str) -> List[Dict[str, Any]]:
+    """Pull lines under a Certifications/Licenses heading if the LLM skipped them."""
+    if not raw_text or not str(raw_text).strip():
+        return []
+    found: List[Dict[str, Any]] = []
+    in_section = False
+    for raw_line in str(raw_text).splitlines():
+        line = raw_line.strip()
+        if not line:
+            if in_section:
+                continue
+            continue
+        heading = _CERT_SECTION_HEADING.match(line)
+        if heading:
+            in_section = True
+            trailing = (heading.group(1) or "").strip()
+            if trailing:
+                for part in _split_cert_line(trailing):
+                    cert = _cert_from_text(part)
+                    if cert:
+                        found.append(cert)
+            continue
+        if in_section and _OTHER_SECTION_HEADING.match(line):
+            in_section = False
+            continue
+        if in_section:
+            for part in _split_cert_line(line):
+                cert = _cert_from_text(part)
+                if cert:
+                    found.append(cert)
+    return found
+
+
 def _normalize_certifications(raw: Any) -> List[Dict[str, Any]]:
     clean: List[Dict[str, Any]] = []
+    if raw in (None, "", []):
+        return clean
+    if isinstance(raw, str):
+        for part in _split_cert_line(raw):
+            cert = _cert_from_text(part)
+            if cert:
+                clean.append(cert)
+        return _merge_certifications(clean)
+    if isinstance(raw, dict):
+        nested = None
+        for key in (*_CERT_SOURCE_KEYS, "items", "values", "data"):
+            if isinstance(raw.get(key), list):
+                nested = raw.get(key)
+                break
+        if nested is not None:
+            return _normalize_certifications(nested)
+        cert = _cert_from_text(
+            str(raw.get("name") or raw.get("title") or raw.get("certification") or raw.get("certificate") or ""),
+            issuer=str(raw.get("issuer") or raw.get("organization") or raw.get("authority") or ""),
+            year=str(raw.get("year") or raw.get("date") or raw.get("issued") or ""),
+            credential_id=str(raw.get("credential_id") or raw.get("credentialId") or raw.get("id") or ""),
+        )
+        return [cert] if cert else []
     if not isinstance(raw, list):
         return clean
     for item in raw:
         if isinstance(item, str) and item.strip():
-            clean.append({"name": item.strip(), "issuer": "", "year": "", "credential_id": ""})
+            for part in _split_cert_line(item):
+                cert = _cert_from_text(part)
+                if cert:
+                    clean.append(cert)
             continue
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or item.get("title") or item.get("certification") or "").strip()
-        if not name:
-            continue
-        clean.append({
-            "name": name,
-            "issuer": str(item.get("issuer") or item.get("organization") or "").strip(),
-            "year": str(item.get("year") or item.get("date") or "").strip(),
-            "credential_id": str(item.get("credential_id") or item.get("id") or "").strip(),
-        })
-    return clean
+        name = str(
+            item.get("name")
+            or item.get("title")
+            or item.get("certification")
+            or item.get("certificate")
+            or item.get("license")
+            or ""
+        ).strip()
+        cert = _cert_from_text(
+            name,
+            issuer=str(item.get("issuer") or item.get("organization") or item.get("authority") or "").strip(),
+            year=str(item.get("year") or item.get("date") or item.get("issued") or "").strip(),
+            credential_id=str(
+                item.get("credential_id") or item.get("credentialId") or item.get("license_number") or item.get("id") or ""
+            ).strip(),
+        )
+        if cert:
+            clean.append(cert)
+    return _merge_certifications(clean)
+
+
+def _salvage_certs_from_achievements(
+    achievements: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    kept: List[Dict[str, Any]] = []
+    salvaged: List[Dict[str, Any]] = []
+    for item in achievements or []:
+        blob = " ".join(
+            str(item.get(k) or "") for k in ("title", "name", "issuer", "description")
+        )
+        if _looks_like_certification(blob):
+            cert = _cert_from_text(
+                str(item.get("title") or item.get("name") or ""),
+                issuer=str(item.get("issuer") or ""),
+                year=str(item.get("year") or ""),
+            )
+            if cert:
+                salvaged.append(cert)
+                continue
+        kept.append(item)
+    return kept, salvaged
 
 
 def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -460,8 +651,8 @@ def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
         "skills": normalized["skills"],
         "education": normalized["education"],
         "achievements_and_awards": normalized["achievements_and_awards"],
-        "projects": projects if projects else None,
-        "certifications": certifications if certifications else None,
+        "projects": projects,
+        "certifications": certifications,
     }
 
 
@@ -478,9 +669,9 @@ def make_candidate_key(data: Dict[str, Any]) -> str:
     return f"name:{name}"
 
 
-def normalize_resume_data(data: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) -> Dict[str, Any]:
     """Ensures uniform schema for downstream chunking, profiles, and embedding."""
-    out = dict(data)
+    out = dict(data or {})
 
     out["name"] = str(out.get("name") or "Candidate").strip()
 
@@ -533,9 +724,17 @@ def normalize_resume_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["projects"] = _normalize_projects(
         out.get("projects") or out.get("portfolio") or out.get("personal_projects") or []
     )
-    out["certifications"] = _normalize_certifications(
-        out.get("certifications") or out.get("licenses") or []
+    certifications = _normalize_certifications(_collect_raw_cert_sources(out))
+    if raw_text:
+        certifications = _merge_certifications(
+            certifications,
+            _extract_certifications_from_text(raw_text),
+        )
+    achievements, salvaged_certs = _salvage_certs_from_achievements(
+        out.get("achievements_and_awards") or []
     )
+    out["achievements_and_awards"] = achievements
+    out["certifications"] = _merge_certifications(certifications, salvaged_certs)
 
     return out
 

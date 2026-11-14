@@ -67,6 +67,72 @@ def _extract_bullets(bullets_val: Any) -> List[str]:
     return []
 
 
+def _certification_entries(parsed_resume: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Collect certification objects from any of the usual resume JSON keys."""
+    sources = (
+        parsed_resume.get("certifications"),
+        parsed_resume.get("certificates"),
+        parsed_resume.get("licenses"),
+        parsed_resume.get("licences"),
+        parsed_resume.get("professional_certifications"),
+        parsed_resume.get("licenses_and_certifications"),
+    )
+    entries: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add(name: str, issuer: str = "", year: str = "", credential_id: str = "") -> None:
+        cleaned = _clean_str(name)
+        if not cleaned:
+            return
+        key = cleaned.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        entries.append({
+            "name": cleaned,
+            "issuer": _clean_str(issuer),
+            "year": _clean_str(year),
+            "credential_id": _clean_str(credential_id),
+        })
+
+    def ingest(raw: Any) -> None:
+        if raw in (None, "", [], {}):
+            return
+        if isinstance(raw, str):
+            add(raw)
+            return
+        if isinstance(raw, dict):
+            nested = raw.get("certifications") or raw.get("items") or raw.get("values")
+            if isinstance(nested, list):
+                ingest(nested)
+                return
+            add(
+                raw.get("name") or raw.get("title") or raw.get("certification") or raw.get("certificate") or "",
+                issuer=raw.get("issuer") or raw.get("organization") or raw.get("authority") or "",
+                year=raw.get("year") or raw.get("date") or raw.get("issued") or "",
+                credential_id=raw.get("credential_id") or raw.get("credentialId") or raw.get("id") or "",
+            )
+            return
+        if isinstance(raw, list):
+            for item in raw:
+                ingest(item)
+
+    for source in sources:
+        ingest(source)
+    return entries
+
+
+def _format_certification_chunk(cert: Dict[str, Any]) -> str:
+    text = f"Certification: {cert['name']}"
+    if cert.get("issuer"):
+        text += f" issued by {cert['issuer']}"
+    if cert.get("year"):
+        text += f" ({cert['year']})"
+    if cert.get("credential_id"):
+        text += f" [ID: {cert['credential_id']}]"
+    return text
+
+
 def chunk_resume(parsed_resume: Dict[str, Any]) -> List[ChunkItem]:
     """
     Parses a candidate's structured JSON resume into isolated, contextual chunks
@@ -121,13 +187,16 @@ def chunk_resume(parsed_resume: Dict[str, Any]) -> List[ChunkItem]:
         skills_list = [_clean_str(s) for s in raw_skills.split(",") if _clean_str(s)]
 
     if skills_list:
-        joined_skills = ", ".join(skills_list)
-        chunks.append(
-            ChunkItem(
-                chunk_type="skills",
-                chunk_text=f"Technical Skills: {joined_skills}",
+        # Small groups so "Python" cannot hide inside a 80-skill marketing blob.
+        group_size = 6
+        for i in range(0, len(skills_list), group_size):
+            group = skills_list[i:i + group_size]
+            chunks.append(
+                ChunkItem(
+                    chunk_type="skills",
+                    chunk_text=f"Technical Skills: {', '.join(group)}",
+                )
             )
-        )
 
     # ── 3. Experience (CRITICAL) ─────────────────────────────
     # Loop through jobs. For every single bullet point, create an isolated string:
@@ -292,28 +361,11 @@ def chunk_resume(parsed_resume: Dict[str, Any]) -> List[ChunkItem]:
                 text += f": {desc}"
             chunks.append(ChunkItem(chunk_type="achievement", chunk_text=text))
 
-    # ── 7. Certifications (only if present) ──────────────────
-    certifications = parsed_resume.get("certifications") or parsed_resume.get("licenses") or []
-    if isinstance(certifications, list):
-        for cert in certifications:
-            if isinstance(cert, str) and _clean_str(cert):
-                chunks.append(
-                    ChunkItem(chunk_type="certification", chunk_text=f"Certification: {_clean_str(cert)}")
-                )
-                continue
-            if not isinstance(cert, dict):
-                continue
-            name = _clean_str(cert.get("name") or cert.get("title") or cert.get("certification"))
-            issuer = _clean_str(cert.get("issuer") or cert.get("organization"))
-            year = _clean_str(cert.get("year") or cert.get("date"))
-            if not name:
-                continue
-            text = f"Certification: {name}"
-            if issuer:
-                text += f" issued by {issuer}"
-            if year:
-                text += f" ({year})"
-            chunks.append(ChunkItem(chunk_type="certification", chunk_text=text))
+    # ── 7. Certifications (one embedding chunk per credential) ──
+    for cert in _certification_entries(parsed_resume):
+        chunks.append(
+            ChunkItem(chunk_type="certification", chunk_text=_format_certification_chunk(cert))
+        )
 
     return chunks
 

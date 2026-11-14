@@ -64,7 +64,9 @@ async def persist_resume_pipeline(
     )
 
     # Chunk from validated profile JSON (existing resume_chunks table)
-    chunk_source = profile.profile_json or parsed_dict
+    chunk_source = dict(profile.profile_json or parsed_dict or {})
+    if not chunk_source.get("certifications"):
+        chunk_source["certifications"] = parsed_dict.get("certifications") or []
     chunks: List[ChunkItem] = chunk_resume(chunk_source)
     if not chunks:
         chunks = [
@@ -317,13 +319,25 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
     )
     chunks = chunks_res.scalars().all()
     current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
+    normalized = normalize_resume_data(resume.raw_parsed or {})
+    profile_dict = current_profile.to_dict() if current_profile else None
+    if profile_dict:
+        certs = (
+            profile_dict.get("certifications")
+            or (profile_dict.get("profile_json") or {}).get("certifications")
+            or normalized.get("certifications")
+            or []
+        )
+        profile_dict["certifications"] = certs
+        if isinstance(profile_dict.get("profile_json"), dict):
+            profile_dict["profile_json"]["certifications"] = certs
 
     return {
         "id": str(resume.id),
         "name": resume.name,
         "created_at": resume.created_at.isoformat() if resume.created_at else None,
-        "raw_parsed": resume.raw_parsed,
-        "profile": current_profile.to_dict() if current_profile else None,
+        "raw_parsed": normalized,
+        "profile": profile_dict,
         "chunks_count": len(chunks),
         "embeddings_count": sum(1 for c in chunks if c.embedding is not None),
         "chunks": [

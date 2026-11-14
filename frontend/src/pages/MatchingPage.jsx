@@ -68,20 +68,38 @@ export default function MatchingPage() {
 
   const renderBreakdown = (result) => (
     <div className="mt-4 space-y-3">
-      {(result.matches || []).map((match) => (
-        <div key={match.requirement_id} className="rounded-xl border border-slate-200 p-3">
-          <div className="flex justify-between gap-3 text-sm">
-            <p className="font-medium text-slate-800">{match.requirement_text}</p>
-            <span className="shrink-0 text-indigo-600 font-semibold">
-              {(match.similarity_score * 100).toFixed(1)}%
-            </span>
+      {(result.matches || []).map((match) => {
+        const effective = (match.similarity_score || 0) * 100;
+        const raw = match.raw_similarity != null ? match.raw_similarity * 100 : null;
+        const failed = !match.matched;
+        return (
+          <div
+            key={match.requirement_id}
+            className={`rounded-xl border p-3 ${failed ? 'border-amber-200 bg-amber-50/40' : 'border-slate-200'}`}
+          >
+            <div className="flex justify-between gap-3 text-sm">
+              <p className="font-medium text-slate-800">{match.requirement_text}</p>
+              <span className={`shrink-0 font-semibold ${failed ? 'text-amber-700' : 'text-indigo-600'}`}>
+                {effective.toFixed(1)}%
+              </span>
+            </div>
+            <ScoreBar value={effective} />
+            {raw != null && Math.abs(raw - effective) > 0.5 && (
+              <p className="text-xs text-slate-400 mt-1">
+                Embedding similarity was {raw.toFixed(1)}% — not counted without resume evidence.
+              </p>
+            )}
+            {match.evidence && (
+              <p className={`text-xs mt-1 ${failed ? 'text-amber-800' : 'text-emerald-700'}`}>
+                {match.evidence}
+              </p>
+            )}
+            <p className="text-xs text-slate-500 mt-2">
+              Best chunk ({match.best_chunk_type || 'n/a'}): {match.best_chunk_text}
+            </p>
           </div>
-          <ScoreBar value={match.similarity_score * 100} />
-          <p className="text-xs text-slate-500 mt-2">
-            Best chunk ({match.best_chunk_type || 'n/a'}): {match.best_chunk_text}
-          </p>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -90,7 +108,7 @@ export default function MatchingPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-800">Matching engine</h1>
         <p className="text-slate-500 mt-1">
-          Each JD requirement is scored against the candidate’s embedded chunks with cosine similarity, then rescaled to 0–100%.
+          Cosine search finds a nearby chunk, then hard skills (Python, AWS, ML, etc.) must actually appear on the resume. Weak “professional language” similarity is treated as noise.
         </p>
       </div>
 
@@ -169,9 +187,9 @@ export default function MatchingPage() {
                       <p className="font-medium text-slate-800">
                         #{row.rank} {row.candidate_name}
                       </p>
-                      <p className="text-xs text-slate-500">
-                        {row.matched_requirements}/{row.total_requirements} requirements with ≥ 0.45 similarity
-                      </p>
+          <p className="text-xs text-slate-500">
+            {row.matched_requirements}/{row.total_requirements} requirements with real evidence
+          </p>
                     </div>
                     <div className="text-right">
                       <p className="text-lg font-semibold text-slate-800">{row.match_percentage}%</p>

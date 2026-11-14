@@ -79,7 +79,7 @@ export default function ResumesPage() {
   const viewerData = parsed
     ? profileToViewerData(parsed)
     : selected
-      ? profileToViewerData(selected.profile || selected.raw_parsed)
+      ? profileToViewerData(selected.profile, selected.raw_parsed)
       : null;
 
   return (

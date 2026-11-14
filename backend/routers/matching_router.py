@@ -36,7 +36,7 @@ router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
     description=(
         "Evaluates a candidate's resume_chunks against every requirement in the given JD "
         "using pgvector cosine distance (<=>). Computes the weighted average of best-matching "
-        "chunks and rescales to 0-100% (where 0.45 raw = 0% and 0.80 raw = 100%)."
+        "chunks, applies keyword evidence checks, and rescales honest scores to 0-100%."
     ),
 )
 async def match_candidate(

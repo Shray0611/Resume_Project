@@ -160,6 +160,8 @@ class MatchJdRequest(BaseModel):
 
 
 class RequirementMatchDetail(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     requirement_id: str
     requirement_text: str
     weight: float
@@ -167,6 +169,11 @@ class RequirementMatchDetail(BaseModel):
     best_chunk_type: Optional[str]
     cosine_distance: float
     similarity_score: float
+    raw_similarity: Optional[float] = None
+    matched: bool = False
+    evidence: Optional[str] = None
+    required_terms: List[str] = Field(default_factory=list)
+    missing_terms: List[str] = Field(default_factory=list)
 
 
 class MatchResponse(BaseModel):
