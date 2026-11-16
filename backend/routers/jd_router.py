@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile,
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
-from db.session import get_db
+from db.session import get_db, is_disconnect_error, reset_session
 from db.models import JD, JDRequirement
 from schemas.llm_schemas import JDIngestPayload
 from services.embedding import embed_batch
@@ -67,16 +67,12 @@ async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dic
         suggested_flags=payload.suggested_flags.model_dump(),
         raw_payload=payload.model_dump(by_alias=True),
     )
-    db.add(jd)
-    await db.flush()
-
     req_texts: List[str] = [
         req.strip()
         for req in payload.embeddable_requirements
         if req and req.strip()
     ]
-    vectors_saved_count = 0
-
+    embeddings: List[List[float]] = []
     if req_texts:
         logger.info(
             "Batch embedding %s JD requirements for '%s' with RETRIEVAL_QUERY",
@@ -94,6 +90,12 @@ async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dic
             raise RuntimeError(
                 f"Embedding count mismatch: {len(embeddings)} vectors for {len(req_texts)} requirements."
             )
+
+    db.add(jd)
+    await db.flush()
+
+    vectors_saved_count = 0
+    if embeddings:
         requirement_records = [
             JDRequirement(
                 jd_id=jd.id,
@@ -159,9 +161,16 @@ async def ingest_jd(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        return await persist_jd_pipeline(payload, db)
+        try:
+            return await persist_jd_pipeline(payload, db)
+        except Exception as first_error:
+            if not is_disconnect_error(first_error):
+                raise
+            logger.warning("Database connection was closed. Retrying JD save once.")
+            await reset_session(db)
+            return await persist_jd_pipeline(payload, db)
     except Exception as e:
-        await db.rollback()
+        await reset_session(db)
         logger.error("Error ingesting Job Description: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

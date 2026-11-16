@@ -56,6 +56,10 @@ if ASYNC_DATABASE_URL and "USERNAME:PASSWORD" not in ASYNC_DATABASE_URL:
         echo=False,
         pool_size=5,
         max_overflow=10,
+        # Neon closes idle connections. Ping before use and recycle them
+        # so a request does not receive a connection that is already dead.
+        pool_pre_ping=True,
+        pool_recycle=240,
         connect_args=connect_args,
     )
 
@@ -64,6 +68,29 @@ if ASYNC_DATABASE_URL and "USERNAME:PASSWORD" not in ASYNC_DATABASE_URL:
         class_=AsyncSession,
         expire_on_commit=False,
     )
+
+
+def is_disconnect_error(exc: BaseException) -> bool:
+    """True when Neon or asyncpg already closed the connection."""
+    message = str(exc).lower()
+    return (
+        "connection is closed" in message
+        or "connection was closed" in message
+        or "connectiondoesnotexist" in message
+        or "server closed the connection" in message
+    )
+
+
+async def reset_session(session: AsyncSession) -> None:
+    """Drop a dead transaction so the next statement opens a new connection."""
+    try:
+        await session.rollback()
+    except Exception:
+        pass
+    try:
+        await session.invalidate()
+    except Exception:
+        pass
 
 
 async def get_db() -> AsyncSession:
