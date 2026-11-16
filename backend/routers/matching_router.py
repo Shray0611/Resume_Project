@@ -5,17 +5,18 @@ FastAPI router for Phase 4: Core Matching Engine.
 
 Endpoints:
   POST /api/v1/match
-    - Accepts { "jd_id": "...", "resume_id": "..." }
-    - Runs individual requirement vector search against candidate chunks using pgvector <=>
-    - Computes cosine similarity (1 - distance), weighted raw average, and 0-100% curve rescaling
-    - Returns match percentage, pass/fail status (>= 50%), and requirement match breakdown
+    - Accepts { "jd_id": "...", "resume_id": "...", "min_similarity": 0.75 }
+    - Vector search retrieves the closest resume sections per requirement
+    - A cross-encoder reranker scores each section against the requirement
+    - The match percentage is the average reranker probability
+    - A candidate passes at or above min_similarity (default 75%)
   GET /api/v1/match/{jd_id}/{resume_id}
     - Convenience GET endpoint for candidate match calculation
 """
 
 import logging
 from typing import Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
@@ -34,9 +35,9 @@ router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
     status_code=status.HTTP_200_OK,
     summary="Calculate candidate match against Job Description",
     description=(
-        "Evaluates a candidate's resume_chunks against every requirement in the given JD "
-        "using pgvector cosine distance (<=>). Computes the weighted average of best-matching "
-        "chunks, applies keyword evidence checks, and rescales honest scores to 0-100%."
+        "Retrieves the closest resume sections for each requirement, reranks them with a "
+        "cross-encoder, and averages those probabilities into a 0-100 match. "
+        "min_similarity is the pass bar (default 0.75). Lower it to include weaker matches."
     ),
 )
 async def match_candidate(
@@ -48,6 +49,7 @@ async def match_candidate(
             jd_id=payload.jd_id,
             resume_id=payload.resume_id,
             db=db,
+            min_similarity=payload.min_similarity,
         )
         return result
     except ValueError as e:
@@ -71,6 +73,7 @@ async def match_candidate(
 async def match_candidate_get(
     jd_id: str,
     resume_id: str,
+    min_similarity: float = Query(0.75, ge=0.5, le=0.95),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Calculates candidate match score for given JD and Resume IDs."""
@@ -79,6 +82,7 @@ async def match_candidate_get(
             jd_id=jd_id,
             resume_id=resume_id,
             db=db,
+            min_similarity=min_similarity,
         )
         return result
     except ValueError as e:
@@ -101,7 +105,11 @@ async def match_all_candidates(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        return await rank_candidates_for_jd(jd_id=payload.jd_id, db=db)
+        return await rank_candidates_for_jd(
+            jd_id=payload.jd_id,
+            db=db,
+            min_similarity=payload.min_similarity,
+        )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -119,10 +127,15 @@ async def match_all_candidates(
 )
 async def match_all_candidates_get(
     jd_id: str,
+    min_similarity: float = Query(0.75, ge=0.5, le=0.95),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        return await rank_candidates_for_jd(jd_id=jd_id, db=db)
+        return await rank_candidates_for_jd(
+            jd_id=jd_id,
+            db=db,
+            min_similarity=min_similarity,
+        )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

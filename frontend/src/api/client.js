@@ -86,18 +86,22 @@ export function saveJob(payload) {
   });
 }
 
-export function matchPair(jdId, resumeId) {
+export function matchPair(jdId, resumeId, minSimilarity = 0.75) {
   return request('/api/v1/match', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jd_id: jdId, resume_id: resumeId }),
+    body: JSON.stringify({
+      jd_id: jdId,
+      resume_id: resumeId,
+      min_similarity: minSimilarity,
+    }),
   });
 }
 
-export function rankCandidates(jdId) {
+export function rankCandidates(jdId, minSimilarity = 0.75) {
   return request('/api/v1/match-jd', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jd_id: jdId }),
+    body: JSON.stringify({ jd_id: jdId, min_similarity: minSimilarity }),
   });
 }

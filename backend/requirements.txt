@@ -9,3 +9,4 @@ groq
 pypdf
 python-multipart
 httpx
+fastembed

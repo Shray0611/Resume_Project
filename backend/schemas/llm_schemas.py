@@ -153,10 +153,22 @@ class ResumeIngestResponse(BaseModel):
 class MatchRequest(BaseModel):
     jd_id: str = Field(..., description="UUID of the ingested Job Description")
     resume_id: str = Field(..., description="UUID of the candidate resume")
+    min_similarity: float = Field(
+        0.75,
+        ge=0.5,
+        le=0.95,
+        description="Pass bar as a fraction. 0.75 means 75%. Lower it to include weaker matches.",
+    )
 
 
 class MatchJdRequest(BaseModel):
     jd_id: str = Field(..., description="UUID of the ingested Job Description")
+    min_similarity: float = Field(
+        0.75,
+        ge=0.5,
+        le=0.95,
+        description="Pass bar as a fraction. 0.75 means 75%. Lower it to include weaker matches.",
+    )
 
 
 class RequirementMatchDetail(BaseModel):
@@ -170,6 +182,7 @@ class RequirementMatchDetail(BaseModel):
     cosine_distance: float
     similarity_score: float
     raw_similarity: Optional[float] = None
+    rerank_score: Optional[float] = None
     matched: bool = False
     evidence: Optional[str] = None
     required_terms: List[str] = Field(default_factory=list)
@@ -188,6 +201,7 @@ class MatchResponse(BaseModel):
     company: str
     raw_average: float
     match_percentage: float
+    min_similarity: float = 0.75
     passed: bool
     total_requirements: int
     matched_requirements: int = 0
@@ -202,6 +216,7 @@ class RankCandidatesResponse(BaseModel):
     jd_id: str
     job_title: str
     company: str
+    min_similarity: float = 0.75
     candidates_evaluated: int
     passed_count: int
     rankings: List[MatchResponse]

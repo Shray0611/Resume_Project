@@ -1,16 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import { listJobs, listResumes, matchPair, rankCandidates } from '../api/client';
 
-function ScoreBar({ value }) {
+function ScoreBar({ value, bar = 75 }) {
   const pct = Math.max(0, Math.min(100, Number(value) || 0));
+  const mark = Math.max(0, Math.min(100, Number(bar) || 0));
   return (
-    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+    <div className="relative h-4">
+      <div className="absolute inset-x-0 top-1 h-2 rounded-full bg-slate-100">
+        <div
+          className={`h-full rounded-full ${pct >= mark ? 'bg-emerald-500' : 'bg-amber-500'}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
       <div
-        className={`h-full ${pct >= 50 ? 'bg-emerald-500' : 'bg-amber-500'}`}
-        style={{ width: `${pct}%` }}
+        className="absolute top-0 h-4 w-0.5 bg-slate-900"
+        style={{ left: `${mark}%` }}
+        title={`Pass bar ${mark}%`}
       />
     </div>
   );
+}
+
+function clearsBar(score, bar) {
+  return Number(score) + 0.001 >= Number(bar);
 }
 
 export default function MatchingPage() {
@@ -23,6 +35,7 @@ export default function MatchingPage() {
   const [rankings, setRankings] = useState(null);
   const [pairResult, setPairResult] = useState(null);
   const [expanded, setExpanded] = useState(null);
+  const [minSimilarity, setMinSimilarity] = useState(75);
 
   useEffect(() => {
     Promise.all([listJobs(), listResumes()])
@@ -41,7 +54,7 @@ export default function MatchingPage() {
     setError('');
     setPairResult(null);
     try {
-      const result = await rankCandidates(jdId);
+      const result = await rankCandidates(jdId, minSimilarity / 100);
       setRankings(result);
       setExpanded(result.rankings?.[0]?.resume_id || null);
     } catch (err) {
@@ -56,7 +69,7 @@ export default function MatchingPage() {
     setLoading(true);
     setError('');
     try {
-      const result = await matchPair(jdId, resumeId);
+      const result = await matchPair(jdId, resumeId, minSimilarity / 100);
       setPairResult(result);
       setRankings(null);
     } catch (err) {
@@ -71,31 +84,29 @@ export default function MatchingPage() {
       {(result.matches || []).map((match) => {
         const effective = (match.similarity_score || 0) * 100;
         const raw = match.raw_similarity != null ? match.raw_similarity * 100 : null;
-        const failed = !match.matched;
+        const cleared = clearsBar(effective, minSimilarity);
         return (
           <div
             key={match.requirement_id}
-            className={`rounded-xl border p-3 ${failed ? 'border-amber-200 bg-amber-50/40' : 'border-slate-200'}`}
+            className={`rounded-xl border p-3 ${cleared ? 'border-slate-200' : 'border-amber-200 bg-amber-50/40'}`}
           >
             <div className="flex justify-between gap-3 text-sm">
               <p className="font-medium text-slate-800">{match.requirement_text}</p>
-              <span className={`shrink-0 font-semibold ${failed ? 'text-amber-700' : 'text-indigo-600'}`}>
+              <span className={`shrink-0 font-semibold ${cleared ? 'text-indigo-600' : 'text-amber-700'}`}>
                 {effective.toFixed(1)}%
               </span>
             </div>
-            <ScoreBar value={effective} />
-            {raw != null && Math.abs(raw - effective) > 0.5 && (
+            <ScoreBar value={effective} bar={minSimilarity} />
+            <p className={`text-xs mt-1 ${cleared ? 'text-emerald-700' : 'text-amber-800'}`}>
+              {cleared ? `Clears the ${minSimilarity}% bar.` : `Under the ${minSimilarity}% bar.`}
+            </p>
+            {raw != null && (
               <p className="text-xs text-slate-400 mt-1">
-                Embedding similarity was {raw.toFixed(1)}% — not counted without resume evidence.
-              </p>
-            )}
-            {match.evidence && (
-              <p className={`text-xs mt-1 ${failed ? 'text-amber-800' : 'text-emerald-700'}`}>
-                {match.evidence}
+                Vector search placed this section at {raw.toFixed(1)}%. The reranker score above is the one that counts.
               </p>
             )}
             <p className="text-xs text-slate-500 mt-2">
-              Best chunk ({match.best_chunk_type || 'n/a'}): {match.best_chunk_text}
+              Best section ({match.best_chunk_type || 'n/a'}): {match.best_chunk_text}
             </p>
           </div>
         );
@@ -103,12 +114,16 @@ export default function MatchingPage() {
     </div>
   );
 
+  const shiftBar = (delta) => {
+    setMinSimilarity((current) => Math.min(95, Math.max(50, current + delta)));
+  };
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-800">Matching engine</h1>
         <p className="text-slate-500 mt-1">
-          Cosine search finds a nearby chunk, then hard skills (Python, AWS, ML, etc.) must actually appear on the resume. Weak “professional language” similarity is treated as noise.
+          Vector search finds the closest resume sections. A reranker then reads each job requirement next to those sections and scores the real fit. The pass bar starts at 75%.
         </p>
       </div>
 
@@ -147,6 +162,45 @@ export default function MatchingPage() {
             </select>
           </label>
         </div>
+        <div className="text-sm text-slate-600">
+          <span className="flex justify-between">
+            <span>Similarity bar</span>
+            <span className="font-medium text-slate-800">{minSimilarity}%</span>
+          </span>
+          <div className="mt-2 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => shiftBar(-5)}
+              disabled={minSimilarity <= 50}
+              className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 text-lg leading-none hover:border-indigo-300 disabled:opacity-40"
+              aria-label="Lower similarity bar"
+            >
+              −
+            </button>
+            <input
+              type="range"
+              min="50"
+              max="95"
+              step="5"
+              value={minSimilarity}
+              onChange={(e) => setMinSimilarity(Number(e.target.value))}
+              className="h-2 w-full cursor-pointer accent-indigo-600"
+              aria-label="Similarity bar"
+            />
+            <button
+              type="button"
+              onClick={() => shiftBar(5)}
+              disabled={minSimilarity >= 95}
+              className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 text-lg leading-none hover:border-indigo-300 disabled:opacity-40"
+              aria-label="Raise similarity bar"
+            >
+              +
+            </button>
+          </div>
+          <span className="mt-1 block text-xs text-slate-400">
+            The black line on each score is this bar. Drag it, or use − and +. Scores stay the same. Who passes changes right away.
+          </span>
+        </div>
         <div className="flex flex-wrap gap-3">
           <button
             onClick={runRank}
@@ -172,7 +226,7 @@ export default function MatchingPage() {
               {rankings.job_title} at {rankings.company}
             </h2>
             <p className="text-sm text-slate-500">
-              {rankings.candidates_evaluated} candidates · {rankings.passed_count} passed (≥ 50%)
+              {rankings.candidates_evaluated} candidates · {(rankings.rankings || []).filter((row) => clearsBar(row.match_percentage, minSimilarity)).length} passed (≥ {minSimilarity}%)
             </p>
           </div>
           <div className="divide-y divide-slate-100">
@@ -187,23 +241,23 @@ export default function MatchingPage() {
                       <p className="font-medium text-slate-800">
                         #{row.rank} {row.candidate_name}
                       </p>
-          <p className="text-xs text-slate-500">
-            {row.matched_requirements}/{row.total_requirements} requirements with real evidence
-          </p>
+                      <p className="text-xs text-slate-500">
+                        {(row.matches || []).filter((match) => clearsBar((match.similarity_score || 0) * 100, minSimilarity)).length}/{row.total_requirements} requirements cleared the bar
+                      </p>
                     </div>
                     <div className="text-right">
                       <p className="text-lg font-semibold text-slate-800">{row.match_percentage}%</p>
                       <span
                         className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
-                          row.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                          clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
                         }`}
                       >
-                        {row.passed ? 'Pass' : 'Below bar'}
+                        {clearsBar(row.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'}
                       </span>
                     </div>
                   </div>
                   <div className="mt-3">
-                    <ScoreBar value={row.match_percentage} />
+                    <ScoreBar value={row.match_percentage} bar={minSimilarity} />
                   </div>
                 </button>
                 {expanded === row.resume_id && renderBreakdown(row)}
@@ -224,11 +278,13 @@ export default function MatchingPage() {
             </div>
             <div className="text-right">
               <p className="text-2xl font-bold">{pairResult.match_percentage}%</p>
-              <p className="text-xs text-slate-500">raw average {pairResult.raw_average}</p>
+              <p className={`text-xs font-medium ${clearsBar(pairResult.match_percentage, minSimilarity) ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {clearsBar(pairResult.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'} at {minSimilarity}%
+              </p>
             </div>
           </div>
           <div className="mt-3">
-            <ScoreBar value={pairResult.match_percentage} />
+            <ScoreBar value={pairResult.match_percentage} bar={minSimilarity} />
           </div>
           {renderBreakdown(pairResult)}
         </div>
