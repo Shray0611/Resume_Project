@@ -48,6 +48,10 @@ _SKILL_CLAIMS = (
     "The candidate is proficient in {skills}.",
     "The candidate has experience with {skills}.",
 )
+# A job bullet that says React.js scores about zero until it is read as a claim.
+# Only do that when the first score is this low. A real low score, such as MySQL
+# against PostgreSQL, is kept.
+_SILENT_RERANK = 0.05
 
 
 def as_question(requirement: str) -> str:
@@ -102,6 +106,18 @@ class CrossEncoderReranker:
             )
         return [round(_sigmoid(float(score)), 4) for score in raw_scores]
 
+    def _claim_scores(self, requirement: str, documents: Sequence[str]) -> list[float]:
+        """Score the original bullet as a claim. The tool names are not replaced."""
+        if not documents:
+            return []
+        question = as_question(requirement)
+        best = [0.0] * len(documents)
+        for template in _SKILL_CLAIMS:
+            claims = [template.format(skills=document) for document in documents]
+            for offset, probability in enumerate(self.score(question, claims)):
+                best[offset] = max(best[offset], probability)
+        return best
+
     def score_sections(
         self,
         requirement: str,
@@ -110,7 +126,8 @@ class CrossEncoderReranker:
         """
         Score resume sections against one requirement.
 
-        Prose is scored as written. A skill list is scored as two claims
+        Prose is scored as written. A bullet the model leaves near zero is scored
+        again as a claim, using that same bullet. A skill list is scored as two claims
         ("proficient in" and "experience with") and the higher probability
         is kept, because the cross-encoder otherwise misses tools that are
         sitting in a comma-separated list.
@@ -121,8 +138,12 @@ class CrossEncoderReranker:
 
         if prose_indexes:
             documents = [str(sections[i].get("chunk_text") or "") for i in prose_indexes]
-            for index, probability in zip(prose_indexes, self.score(requirement, documents)):
-                probabilities[index] = probability
+            raw_scores = self.score(requirement, documents)
+            silent = [offset for offset, probability in enumerate(raw_scores) if probability < _SILENT_RERANK]
+            claimed = self._claim_scores(requirement, [documents[offset] for offset in silent])
+            claim_by_offset = dict(zip(silent, claimed))
+            for offset, index in enumerate(prose_indexes):
+                probabilities[index] = max(raw_scores[offset], claim_by_offset.get(offset, 0.0))
 
         if skill_indexes:
             names = [_skill_names(str(sections[i].get("chunk_text") or "")) for i in skill_indexes]

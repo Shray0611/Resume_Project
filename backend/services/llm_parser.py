@@ -141,9 +141,10 @@ Rules:
 4. Always include a "certifications" array. Extract every certification, license, accreditation, or professional credential from sections named Certifications, Certificates, Licenses, or similar, and from lines such as "AWS Certified …" or "PMP". Do NOT put certifications in achievements_and_awards, education, or skills. If none exist, return [].
 5. Every experience item must split responsibilities into individual `bullets` strings. Never leave multiple bullets in one string.
 6. skills must be a flat array of distinct skill strings (languages, frameworks, tools, domains). Deduplicate.
-7. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
-8. Also include "summary" as an exact copy of professional_summary for compatibility.
-9. Only return valid JSON."""
+7. Write each technology in one common form, in skills, bullets, and project tech. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Apply that same pattern to other tools. Do not add a tool the resume does not mention, and do not rename companies or certifications.
+8. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
+9. Also include "summary" as an exact copy of professional_summary for compatibility.
+10. Only return valid JSON."""
 
 
 JD_PROMPT_SYSTEM = (
@@ -204,9 +205,10 @@ Return a JSON object with this exact structure:
 
 CRITICAL EXTRACTION RULES:
 1. "embeddable_requirements": Translate requirements into single, verifiable, resume-style sentences phrased as past-tense achievements or skills (e.g. "Has built applications using React").
-2. "suggested_flags.green": Take responsibilities, "what you will do", and nice-to-haves and label them here.
-3. "suggested_flags.red": Infer 1-2 obvious dealbreakers based on must-haves.
-4. Preserve all original facts and HTML fields. Return ONLY valid JSON."""
+2. Use one common name for each technology, the same way a resume parser would. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Apply that pattern to other tools. Do not add a tool the job description does not mention.
+3. "suggested_flags.green": Take responsibilities, "what you will do", and nice-to-haves and label them here.
+4. "suggested_flags.red": Infer 1-2 obvious dealbreakers based on must-haves.
+5. Preserve all original facts and HTML fields. Return ONLY valid JSON."""
 
 
 # ─────────────────────────────────────────────────────────────

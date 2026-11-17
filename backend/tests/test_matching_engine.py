@@ -173,6 +173,52 @@ class RerankerQualityTests(unittest.TestCase):
         self.assertLess(office_score, 0.5)
         self.assertLess(marketing_score, 0.5)
 
+    def test_react_alias_and_different_tools(self):
+        react_bullet = {
+            "chunk_type": "experience",
+            "chunk_text": "Experience as Frontend Engineer: Built the customer dashboard in React.js and Next.js.",
+        }
+        react_skills = {
+            "chunk_type": "skills",
+            "chunk_text": "Technical Skills: React.js, Next.js, HTML, CSS",
+        }
+        vue_bullet = {
+            "chunk_type": "experience",
+            "chunk_text": "Experience as Frontend Engineer: Built the customer dashboard in Vue and Nuxt.",
+        }
+        mysql_bullet = {
+            "chunk_type": "experience",
+            "chunk_text": "Experience as Backend Engineer: Used MySQL for the billing database.",
+        }
+        react_from_bullet, vue_score = self.reranker.score_sections(
+            "Has strong proficiency in React.",
+            [react_bullet, vue_bullet],
+        )
+        react_from_skills = self.reranker.score_sections(
+            "Has strong proficiency in React.",
+            [react_skills],
+        )[0]
+        node_score = self.reranker.score_sections(
+            "Has strong proficiency in Node.js.",
+            [{
+                "chunk_type": "skills",
+                "chunk_text": "Technical Skills: Node, Express, PostgreSQL",
+            }],
+        )[0]
+        mysql_score = self.reranker.score_sections(
+            "Has experience with PostgreSQL.",
+            [mysql_bullet],
+        )[0]
+        print(
+            f"\naliases react_bullet={react_from_bullet:.3f} react_skills={react_from_skills:.3f} "
+            f"node={node_score:.3f} vue={vue_score:.3f} mysql={mysql_score:.3f}"
+        )
+        self.assertGreaterEqual(react_from_bullet, 0.75)
+        self.assertGreaterEqual(react_from_skills, 0.75)
+        self.assertGreaterEqual(node_score, 0.75)
+        self.assertLess(vue_score, 0.5)
+        self.assertLess(mysql_score, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
