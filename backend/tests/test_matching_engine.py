@@ -9,7 +9,7 @@ from services.matching_engine import (
     shortlist_chunks,
     summarize_match,
 )
-from services.reranker import as_question, is_skill_section
+from services.reranker import as_question, is_skill_section, normalize_tool_names
 import services.matching_engine as matching_engine
 
 
@@ -218,6 +218,54 @@ class RerankerQualityTests(unittest.TestCase):
         self.assertGreaterEqual(node_score, 0.75)
         self.assertLess(vue_score, 0.5)
         self.assertLess(mysql_score, 0.5)
+
+    def test_postgres_is_normalized_to_postgresql(self):
+        self.assertEqual(normalize_tool_names("Postgres and postgres"), "PostgreSQL and PostgreSQL")
+        self.assertEqual(normalize_tool_names("PostgreSQL"), "PostgreSQL")
+        self.assertEqual(normalize_tool_names("React.js and ReactJS"), "React and React")
+        self.assertEqual(normalize_tool_names("k8s"), "Kubernetes")
+
+        data_models = "Has designed and implemented secure, auditable data models in Postgres."
+        postgres_skills = self.reranker.score_sections(
+            data_models,
+            [{
+                "chunk_type": "skills",
+                "chunk_text": "Technical Skills: PostgreSQL",
+            }],
+        )[0]
+        postgres_bullet = self.reranker.score_sections(
+            "Has strong proficiency in PostgreSQL.",
+            [{
+                "chunk_type": "experience",
+                "chunk_text": "Experience as Backend Engineer: Designed the billing schema in Postgres.",
+            }],
+        )[0]
+        long_list = self.reranker.score_sections(
+            data_models,
+            [{
+                "chunk_type": "skills",
+                "chunk_text": (
+                    "Technical Skills: Python, Go, Java, JavaScript, TypeScript, SQL, "
+                    "FastAPI, Flask, React.js, Node.js, Express, Spring Boot, Next.js, "
+                    "PostgreSQL, MongoDB, Redis, MySQL, Docker, Kubernetes"
+                ),
+            }],
+        )[0]
+        mysql_skills = self.reranker.score_sections(
+            data_models,
+            [{
+                "chunk_type": "skills",
+                "chunk_text": "Technical Skills: MySQL, Redis, MongoDB",
+            }],
+        )[0]
+        print(
+            f"\npostgres skills={postgres_skills:.3f} long={long_list:.3f} "
+            f"bullet={postgres_bullet:.3f} mysql={mysql_skills:.3f}"
+        )
+        self.assertGreaterEqual(postgres_skills, 0.75)
+        self.assertGreaterEqual(long_list, 0.75)
+        self.assertGreaterEqual(postgres_bullet, 0.75)
+        self.assertLess(mysql_skills, 0.5)
 
 
 if __name__ == "__main__":

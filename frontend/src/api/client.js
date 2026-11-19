@@ -105,3 +105,11 @@ export function rankCandidates(jdId, minSimilarity = 0.75) {
     body: JSON.stringify({ jd_id: jdId, min_similarity: minSimilarity }),
   });
 }
+
+export function rankJobs(resumeId, minSimilarity = 0.75) {
+  return request('/api/v1/match-resume', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resume_id: resumeId, min_similarity: minSimilarity }),
+  });
+}

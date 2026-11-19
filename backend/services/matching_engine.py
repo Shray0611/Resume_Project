@@ -9,8 +9,10 @@ Rules
    that names a tool can sit just outside a short neighbor list. A section
    below the retrieval floor never reaches the reranker.
 2. Rerank. A cross-encoder reads the requirement and each remaining section
-   together. Skill lists are phrased as claims first, because a bare
-   comma-separated list is invisible to the model. The section with the
+   together. Sections are scored in small batches, because one large batch of
+   long resume text is slower on CPU. Extra readings stop once a section is
+   already a clear match. Skill lists are phrased as claims first, because a
+   bare comma-separated list is invisible to the model. The section with the
    highest probability is the evidence. That probability is the requirement
    score. Cosine similarity does not change it.
 3. Aggregate. The match percentage is the weighted average of those
@@ -331,6 +333,51 @@ async def rank_candidates_for_jd(
         "company": jd.company,
         "min_similarity": bar,
         "candidates_evaluated": len(rankings),
+        "passed_count": sum(1 for row in rankings if row.get("passed")),
+        "rankings": rankings,
+    }
+
+
+async def rank_jds_for_candidate(
+    resume_id: UUID | str,
+    db: AsyncSession,
+    min_similarity: float | None = None,
+) -> Dict[str, Any]:
+    """Score every saved Job Description against one candidate."""
+    bar = clamp_min_similarity(min_similarity)
+    resume_res = await db.execute(select(Resume).where(Resume.id == resume_id))
+    resume = resume_res.scalar_one_or_none()
+    if not resume:
+        raise ValueError(f"Resume with id '{resume_id}' not found.")
+
+    profile_res = await db.execute(
+        select(CandidateProfile).where(
+            CandidateProfile.resume_id == resume_id,
+            CandidateProfile.is_current.is_(True),
+        )
+    )
+    profile = profile_res.scalar_one_or_none()
+    jds = (await db.execute(select(JD).order_by(JD.created_at.desc()))).scalars().all()
+    rankings: List[Dict[str, Any]] = []
+    for jd in jds:
+        result = await calculate_match(
+            jd_id=jd.id,
+            resume_id=resume.id,
+            db=db,
+            min_similarity=bar,
+        )
+        rankings.append(result)
+
+    rankings.sort(key=lambda row: row.get("match_percentage", 0.0), reverse=True)
+    for idx, row in enumerate(rankings, start=1):
+        row["rank"] = idx
+
+    return {
+        "resume_id": str(resume.id),
+        "candidate_name": profile.full_name if profile else resume.name,
+        "candidate_email": profile.email if profile else None,
+        "min_similarity": bar,
+        "jobs_evaluated": len(rankings),
         "passed_count": sum(1 for row in rankings if row.get("passed")),
         "rankings": rankings,
     }

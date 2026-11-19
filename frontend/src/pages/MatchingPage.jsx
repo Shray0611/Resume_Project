@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { listJobs, listResumes, matchPair, rankCandidates } from '../api/client';
+import { listJobs, listResumes, matchPair, rankCandidates, rankJobs } from '../api/client';
 
 function ScoreBar({ value, bar = 75 }) {
   const pct = Math.max(0, Math.min(100, Number(value) || 0));
@@ -33,6 +33,7 @@ export default function MatchingPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [rankings, setRankings] = useState(null);
+  const [jobRankings, setJobRankings] = useState(null);
   const [pairResult, setPairResult] = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [minSimilarity, setMinSimilarity] = useState(75);
@@ -53,6 +54,7 @@ export default function MatchingPage() {
     setLoading(true);
     setError('');
     setPairResult(null);
+    setJobRankings(null);
     try {
       const result = await rankCandidates(jdId, minSimilarity / 100);
       setRankings(result);
@@ -72,6 +74,24 @@ export default function MatchingPage() {
       const result = await matchPair(jdId, resumeId, minSimilarity / 100);
       setPairResult(result);
       setRankings(null);
+      setJobRankings(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runJobs = async () => {
+    if (!resumeId) return;
+    setLoading(true);
+    setError('');
+    setPairResult(null);
+    setRankings(null);
+    try {
+      const result = await rankJobs(resumeId, minSimilarity / 100);
+      setJobRankings(result);
+      setExpanded(result.rankings?.[0]?.jd_id || null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -123,7 +143,7 @@ export default function MatchingPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-800">Matching engine</h1>
         <p className="text-slate-500 mt-1">
-          Vector search finds the closest resume sections. A reranker then reads each job requirement next to those sections and scores the real fit. The pass bar starts at 75%.
+          Rank candidates for one job, or rank every saved job for one candidate. Vector search finds the closest resume sections, then the reranker scores each requirement. The pass bar starts at 75%.
         </p>
       </div>
 
@@ -147,7 +167,7 @@ export default function MatchingPage() {
             </select>
           </label>
           <label className="text-sm text-slate-600">
-            Single candidate (optional)
+            Candidate
             <select
               value={resumeId}
               onChange={(e) => setResumeId(e.target.value)}
@@ -210,6 +230,13 @@ export default function MatchingPage() {
             {loading ? 'Matching…' : 'Rank all candidates'}
           </button>
           <button
+            onClick={runJobs}
+            disabled={loading || !resumeId}
+            className="px-5 py-2.5 bg-white border border-slate-200 rounded-xl font-medium hover:border-indigo-300 disabled:opacity-50"
+          >
+            {loading ? 'Matching…' : 'Find best jobs'}
+          </button>
+          <button
             onClick={runPair}
             disabled={loading || !jdId || !resumeId}
             className="px-5 py-2.5 bg-white border border-slate-200 rounded-xl font-medium hover:border-indigo-300 disabled:opacity-50"
@@ -261,6 +288,52 @@ export default function MatchingPage() {
                   </div>
                 </button>
                 {expanded === row.resume_id && renderBreakdown(row)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {jobRankings && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100">
+            <h2 className="font-semibold text-slate-800">{jobRankings.candidate_name}</h2>
+            <p className="text-sm text-slate-500">
+              {jobRankings.jobs_evaluated} jobs · {(jobRankings.rankings || []).filter((row) => clearsBar(row.match_percentage, minSimilarity)).length} passed (≥ {minSimilarity}%)
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {(jobRankings.rankings || []).map((row) => (
+              <div key={row.jd_id} className="p-5">
+                <button
+                  className="w-full text-left"
+                  onClick={() => setExpanded(expanded === row.jd_id ? null : row.jd_id)}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-medium text-slate-800">
+                        #{row.rank} {row.job_title}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {row.company} · {(row.matches || []).filter((match) => clearsBar((match.similarity_score || 0) * 100, minSimilarity)).length}/{row.total_requirements} requirements cleared the bar
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-lg font-semibold text-slate-800">{row.match_percentage}%</p>
+                      <span
+                        className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
+                          clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {clearsBar(row.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <ScoreBar value={row.match_percentage} bar={minSimilarity} />
+                  </div>
+                </button>
+                {expanded === row.jd_id && renderBreakdown(row)}
               </div>
             ))}
           </div>
