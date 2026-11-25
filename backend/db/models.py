@@ -117,6 +117,7 @@ class JD(Base):
             "equityMin": self.equity_min,
             "equityMax": self.equity_max,
             "jobCategory": self.job_category,
+            "domain": (self.raw_payload or {}).get("domain") if isinstance(self.raw_payload, dict) else None,
             "employmentType": self.employment_type,
             "yoe": self.yoe,
             "positions": self.positions,

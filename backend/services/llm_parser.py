@@ -131,7 +131,8 @@ Return a JSON object with this exact structure:
       "year": "Year earned or empty string",
       "credential_id": "Credential id or empty string"
     }}
-  ]
+  ],
+  "domain": "Technical"
 }}
 
 Rules:
@@ -142,14 +143,17 @@ Rules:
 5. Every experience item must split responsibilities into individual `bullets` strings. Never leave multiple bullets in one string.
 6. skills must be a flat array of distinct skill strings (languages, frameworks, tools, domains). Deduplicate.
 7. Write each technology in one common form, in skills, bullets, and project tech. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Apply that same pattern to other tools. Do not add a tool the resume does not mention, and do not rename companies or certifications.
-8. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
-9. Also include "summary" as an exact copy of professional_summary for compatibility.
-10. Only return valid JSON."""
+8. "domain" is exactly one of Technical, Sales, or Marketing. Decide from the jobs and skills, not from one side word. Technical is engineering, software, data, or AI. Sales is quota, closing, pipeline, prospecting, or account management. Marketing is brand, campaign, content, or social. A sales resume that mentions a CRM stays Sales. An engineering resume that mentions revenue once stays Technical.
+9. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
+10. Also include "summary" as an exact copy of professional_summary for compatibility.
+11. Only return valid JSON."""
 
 
 JD_PROMPT_SYSTEM = (
-    "You are an expert Technical Recruiter AI and Data Extraction Engine. "
-    "Always return valid JSON only matching the schema exactly."
+    "You are an expert job-description analyst. "
+    "You separate core capabilities, desirable background, and facts a resume cannot show. "
+    "Always return valid JSON only, matching the schema exactly. "
+    "Base every item on the job text. Do not invent a skill, a tool, or an expectation."
 )
 
 JD_PROMPT_TEMPLATE = """Process the raw Job Description text and output STRICTLY as a JSON object matching this schema:
@@ -177,38 +181,38 @@ Return a JSON object with this exact structure:
   "equityMin": null,
   "equityMax": null,
   "jobCategory": "Engineering",
+  "domain": "Technical",
   "employmentType": "Full-time",
   "yoe": "e.g. 3-5 years",
   "positions": 1,
   "h1bSponsorship": false,
   "interviewStages": null,
-  "responsibilities": "Plain text responsibilities",
-  "requirements": "Plain text requirements",
   "benefits": "Plain text benefits",
-  "responsibilitiesHtml": "<p>Responsibilities HTML</p>",
-  "requirementsHtml": "<p>Requirements HTML</p>",
-  "benefitsHtml": "<p>Benefits HTML</p>",
   "embeddable_requirements": [
-    "Has shipped backend code to production users",
-    "Uses AI coding tools daily"
+    "Strong proficiency in Python"
   ],
   "suggested_flags": {{
     "green": [
-      "Has experience with distributed systems (Responsibility)",
-      "Has built AI or LLM-based systems"
+      "Prior experience at a venture-backed startup"
     ],
-    "red": [
-      "No backend or full-stack experience"
+    "red": [],
+    "confirm": [
+      "Confirm comfort with a schedule beyond 996"
     ]
   }}
 }}
 
 CRITICAL EXTRACTION RULES:
-1. "embeddable_requirements": Translate requirements into single, verifiable, resume-style sentences phrased as past-tense achievements or skills (e.g. "Has built applications using React").
-2. Use one common name for each technology, the same way a resume parser would. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Apply that pattern to other tools. Do not add a tool the job description does not mention.
-3. "suggested_flags.green": Take responsibilities, "what you will do", and nice-to-haves and label them here.
-4. "suggested_flags.red": Infer 1-2 obvious dealbreakers based on must-haves.
-5. Preserve all original facts and HTML fields. Return ONLY valid JSON."""
+1. "embeddable_requirements" are the core capabilities, written as normal phrases. Do not start them with "Has". "Strong proficiency in Python" is right. "Has strong proficiency in Python" is wrong. Read both the responsibilities and the qualifications. Merge two lines that describe the same capability. Keep distinct skills as separate items. Before you finish, check this list and add an item whenever the job text mentions that theme: the named language or framework; building and deploying production systems; machine learning models; AI agents or agent harnesses; data pipelines; APIs and cloud infrastructure; production performance, latency, cost, or reliability; evaluation, monitoring, or observability; end-to-end ownership or product collaboration. Skip a theme only when the job never mentions it.
+2. Preserve the strength of the wording. Knowledge of a tool is not experience shipping it. "Familiarity with deployment" is not "has deployed production systems" unless the job says the stronger version.
+3. Do not put these in embeddable_requirements: company facts, benefits, salary, interview steps, branding, header years, visa, or location. Put header years in "yoe" only.
+4. "suggested_flags.green" holds desirable background, not the core skill. When the job states them, include each of these as its own item: prior venture-backed or startup experience, work at a small or fast-paced team, frontier or advanced AI as a signal of interest, and founder-like initiative. Do not copy a core capability into green.
+5. "suggested_flags.confirm" holds what a resume cannot prove: a schedule such as beyond 996, willingness, on-site intensity, relocation, or a preference the candidate must say out loud. Do not put those in embeddable_requirements or green.
+6. Leave "suggested_flags.red" empty unless the job explicitly states a disqualifier.
+7. Do not infer a personality from vague praise. Include a trait only when the job gives a concrete action, and then put employer-style traits in green, not in the core list. Skip commentary about past candidates, "keep reading", and sentences that only describe the company's bar.
+8. Use one common name for each technology. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Do not add a tool the job does not mention.
+9. "domain" is exactly one of Technical, Sales, or Marketing. Judge the role, not one side word. Technical is engineering, software, data, or AI. Sales is quota, closing, pipeline, prospecting, or account management. Marketing is brand, campaign, content, or social. A sales job that mentions a CRM stays Sales. An engineering job that mentions revenue once stays Technical.
+10. Do not return a responsibilities list, a second copy of the requirements, or any HTML. The core list and the green flags already hold that information. Return ONLY valid JSON."""
 
 
 # ─────────────────────────────────────────────────────────────
@@ -737,6 +741,7 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
     )
     out["achievements_and_awards"] = achievements
     out["certifications"] = _merge_certifications(certifications, salvaged_certs)
+    out["domain"] = _canonical_domain(out.get("domain"))
 
     return out
 
@@ -757,6 +762,26 @@ def _to_int(value: Any, default: int = 1) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def _canonical_domain(value: Any) -> str:
+    """One of Technical, Sales, or Marketing. The work decides, not a side word."""
+    text = str(value or "").strip().lower()
+    if "market" in text:
+        return "Marketing"
+    if "sale" in text:
+        return "Sales"
+    return "Technical"
+
+
+def _plain_requirement(value: str) -> str:
+    """Requirements stay as normal phrases. Drop a leading 'Has'."""
+    cleaned = " ".join(str(value or "").split())
+    if cleaned.lower().startswith("has "):
+        cleaned = cleaned[4:].strip()
+    if cleaned:
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
 
 
 def _to_bool(value: Any, default: bool = False) -> bool:
@@ -787,26 +812,33 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["equityMin"] = _to_float(out.get("equityMin"))
     out["equityMax"] = _to_float(out.get("equityMax"))
     out["jobCategory"] = str(out.get("jobCategory") or "Engineering").strip()
+    out["domain"] = _canonical_domain(out.get("domain"))
     out["employmentType"] = str(out.get("employmentType") or "Full-time").strip()
     out["yoe"] = str(out.get("yoe") or "0+").strip()
     out["positions"] = _to_int(out.get("positions"), 1)
     out["h1bSponsorship"] = _to_bool(out.get("h1bSponsorship"), False)
     out["interviewStages"] = out.get("interviewStages") or None
-    out["responsibilities"] = str(out.get("responsibilities") or "")
-    out["requirements"] = str(out.get("requirements") or "")
+    out["responsibilities"] = ""
+    out["requirements"] = ""
     out["benefits"] = str(out.get("benefits") or "")
-    out["responsibilitiesHtml"] = str(out.get("responsibilitiesHtml") or "")
-    out["requirementsHtml"] = str(out.get("requirementsHtml") or "")
-    out["benefitsHtml"] = str(out.get("benefitsHtml") or "")
+    out["responsibilitiesHtml"] = ""
+    out["requirementsHtml"] = ""
+    out["benefitsHtml"] = ""
 
     # Ensure embeddable_requirements is a list of strings
     reqs = out.get("embeddable_requirements", [])
     if isinstance(reqs, list):
-        out["embeddable_requirements"] = [str(r).strip() for r in reqs if str(r).strip()]
+        pieces = reqs
     elif isinstance(reqs, str) and reqs.strip():
-        out["embeddable_requirements"] = [s.strip() for s in reqs.split("\n") if s.strip()]
+        pieces = [line for line in reqs.split("\n") if line.strip()]
     else:
-        out["embeddable_requirements"] = []
+        pieces = []
+    plain = []
+    for item in pieces:
+        cleaned = _plain_requirement(item)
+        if cleaned:
+            plain.append(cleaned)
+    out["embeddable_requirements"] = plain
 
     # Ensure suggested_flags
     flags = out.get("suggested_flags")
@@ -815,6 +847,7 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["suggested_flags"] = {
         "green": [str(x).strip() for x in (flags.get("green") or []) if str(x).strip()],
         "red": [str(x).strip() for x in (flags.get("red") or []) if str(x).strip()],
+        "confirm": [str(x).strip() for x in (flags.get("confirm") or []) if str(x).strip()],
     }
 
     return out

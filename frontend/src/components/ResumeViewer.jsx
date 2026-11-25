@@ -73,6 +73,7 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
             <MaskedField label="Phone" value={displayData.contact?.phone || 'Not found'} isMasked={!showOriginal} />
             <MaskedField label="Email" value={displayData.contact?.email || 'Not found'} isMasked={!showOriginal} />
             <MaskedField label="Location" value={displayData.contact?.location || 'Not found'} isMasked={false} />
+            <MaskedField label="Domain" value={displayData.domain || 'Not found'} isMasked={false} />
           </div>
           {summary && (
             <div className="mt-3">

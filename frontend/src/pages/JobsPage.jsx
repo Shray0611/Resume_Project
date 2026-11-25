@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ResumeUploader from '../components/ResumeUploader';
 import { getJob, listJobs, parseJobFile, parseJobText, saveJob } from '../api/client';
 
-const emptyFlags = { green: [], red: [] };
+const emptyFlags = { green: [], red: [], confirm: [] };
 
 function listToText(value) {
   if (Array.isArray(value)) return value.join('\n');
@@ -46,6 +46,7 @@ export default function JobsPage() {
       embeddable_requirements_text: listToText(data.embeddable_requirements),
       green_text: listToText(flags.green),
       red_text: listToText(flags.red),
+      confirm_text: listToText(flags.confirm),
     });
     setSelected(null);
     setSaveResult(null);
@@ -93,11 +94,13 @@ export default function JobsPage() {
         suggested_flags: {
           green: textToList(form.green_text),
           red: textToList(form.red_text),
+          confirm: textToList(form.confirm_text),
         },
       };
       delete payload.embeddable_requirements_text;
       delete payload.green_text;
       delete payload.red_text;
+      delete payload.confirm_text;
       const result = await saveJob(payload);
       setSaveResult(result);
       setNotice(
@@ -220,6 +223,7 @@ export default function JobsPage() {
                   ['location', 'Location'],
                   ['workLocation', 'Work location'],
                   ['jobCategory', 'Category'],
+                  ['domain', 'Domain'],
                   ['employmentType', 'Employment type'],
                   ['yoe', 'Years of experience'],
                 ].map(([key, label]) => (
@@ -233,7 +237,7 @@ export default function JobsPage() {
                   </label>
                 ))}
               </div>
-              {['responsibilities', 'requirements', 'benefits'].map((key) => (
+              {['benefits'].map((key) => (
                 <label key={key} className="block text-xs text-slate-500">
                   {key}
                   <textarea
@@ -245,7 +249,7 @@ export default function JobsPage() {
                 </label>
               ))}
               <label className="block text-xs text-slate-500">
-                Embeddable requirements (one per line)
+                Requirements (one per line)
                 <textarea
                   rows={6}
                   value={form.embeddable_requirements_text || ''}
@@ -260,6 +264,15 @@ export default function JobsPage() {
                     rows={4}
                     value={form.green_text || ''}
                     onChange={(e) => setField('green_text', e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-500">
+                  Confirm with the candidate
+                  <textarea
+                    rows={4}
+                    value={form.confirm_text || ''}
+                    onChange={(e) => setField('confirm_text', e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                   />
                 </label>
@@ -298,25 +311,14 @@ export default function JobsPage() {
                 <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.workLocation || 'n/a'}</span>
                 <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.location || 'n/a'}</span>
                 <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.yoe || 'YOE n/a'}</span>
+                <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.domain || 'Domain n/a'}</span>
                 <span className="bg-indigo-50 text-indigo-700 px-2 py-1 rounded-lg">
                   {selected.embeddings_count || 0} embeddings
                 </span>
               </div>
-              {selected.responsibilities && (
-                <section>
-                  <h3 className="font-semibold text-slate-800 mb-1">Responsibilities</h3>
-                  <p className="text-sm text-slate-600 whitespace-pre-wrap">{selected.responsibilities}</p>
-                </section>
-              )}
-              {selected.requirements && (
-                <section>
-                  <h3 className="font-semibold text-slate-800 mb-1">Requirements</h3>
-                  <p className="text-sm text-slate-600 whitespace-pre-wrap">{selected.requirements}</p>
-                </section>
-              )}
               {selected.embeddable_requirements?.length > 0 && (
                 <section>
-                  <h3 className="font-semibold text-slate-800 mb-1">Embeddable requirements</h3>
+                  <h3 className="font-semibold text-slate-800 mb-1">Requirements</h3>
                   <ul className="list-disc list-inside text-sm text-slate-600 space-y-1">
                     {selected.embeddable_requirements.map((req, idx) => (
                       <li key={idx}>{req}</li>
@@ -338,6 +340,14 @@ export default function JobsPage() {
                     <h3 className="font-semibold text-red-700 mb-1">Red flags</h3>
                     <ul className="list-disc list-inside text-slate-600 space-y-1">
                       {(selected.suggested_flags.red || []).map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-slate-800 mb-1">Confirm with the candidate</h3>
+                    <ul className="list-disc list-inside text-slate-600 space-y-1">
+                      {(selected.suggested_flags.confirm || []).map((item, idx) => (
                         <li key={idx}>{item}</li>
                       ))}
                     </ul>

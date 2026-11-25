@@ -29,6 +29,10 @@ class SuggestedFlags(BaseModel):
         default_factory=list,
         description="Inferred disqualifying traits or anti-patterns."
     )
+    confirm: List[str] = Field(
+        default_factory=list,
+        description="Conditions a resume cannot show, to confirm with the candidate."
+    )
 
 
 class JDIngestPayload(BaseModel):
@@ -54,6 +58,7 @@ class JDIngestPayload(BaseModel):
     equityMin: Optional[float] = Field(default=None, description="Min equity percentage")
     equityMax: Optional[float] = Field(default=None, description="Max equity percentage")
     jobCategory: str = Field(default="Engineering", description="e.g. 'Software Development'")
+    domain: str = Field(default="Technical", description="Technical, Sales, or Marketing")
     employmentType: str = Field(default="Full-time", description="e.g. 'Full-time', 'Contract'")
     yoe: str = Field(default="0+", description="Years of experience requirement, e.g. '3-5 years'")
     positions: int = Field(default=1, description="Number of open positions")

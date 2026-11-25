@@ -7,8 +7,10 @@ Endpoints:
   POST /api/v1/match
     - Accepts { "jd_id": "...", "resume_id": "...", "min_similarity": 0.75 }
     - Vector search retrieves the closest resume sections per requirement
-    - A cross-encoder reranker scores each section against the requirement
-    - The match percentage is the average reranker probability
+    - Groq scores each requirement and each green flag from 1 to 5
+    - The final score averages the requirements, then averages that with the
+      green flags when the job has any
+    - The match percentage is that 1-5 score divided by 5
     - A candidate passes at or above min_similarity (default 75%)
   GET /api/v1/match/{jd_id}/{resume_id}
     - Convenience GET endpoint for candidate match calculation
@@ -42,9 +44,9 @@ router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
     status_code=status.HTTP_200_OK,
     summary="Calculate candidate match against Job Description",
     description=(
-        "Retrieves the closest resume sections for each requirement, reranks them with a "
-        "cross-encoder, and averages those probabilities into a 0-100 match. "
-        "min_similarity is the pass bar (default 0.75). Lower it to include weaker matches."
+        "Retrieves the closest resume sections for each requirement, then scores "
+        "each requirement and green flag from 1 to 5. The match percentage is "
+        "that average divided by 5. min_similarity is the pass bar (default 0.75)."
     ),
 )
 async def match_candidate(

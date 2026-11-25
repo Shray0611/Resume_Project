@@ -1,25 +1,21 @@
 """
 services/matching_engine.py
 ───────────────────────────
-Two-stage match. No skill dictionary.
+Retrieve, then score with one LLM call. No skill dictionary.
 
 Rules
 1. Retrieve. For each job requirement, pgvector returns the closest resume
-   sections by cosine similarity. A wide set is kept, because the section
-   that names a tool can sit just outside a short neighbor list. A section
-   below the retrieval floor never reaches the reranker.
-2. Rerank. A cross-encoder reads the requirement and each remaining section
-   together. Sections are scored in small batches, because one large batch of
-   long resume text is slower on CPU. Extra readings stop once a section is
-   already a clear match. Skill lists are phrased as claims first, because a
-   bare comma-separated list is invisible to the model. The section with the
-   highest probability is the evidence. That probability is the requirement
-   score. Cosine similarity does not change it.
-3. Aggregate. The match percentage is the weighted average of those
-   probabilities, expressed as 0–100. Nothing is stretched.
+   sections by cosine similarity. A section below the retrieval floor is not
+   sent to the model.
+2. Score. One Groq call reads the retrieved sections and scores every
+   requirement and every green flag from 1 to 5. Cosine similarity does not
+   change that score.
+3. Aggregate. Requirements are averaged. With no green flags, that average is
+   the final score. With green flags, the final score is the average of the
+   two averages. The match percentage is that 1–5 score divided by 5.
 4. Bar. A requirement is matched, and a candidate passes, at or above
-   min_similarity. The default bar is 75%. Callers can lower it to 50%
-   or raise it to 95%.
+   min_similarity. The default bar is 75%, which is 3.75 out of 5. Callers
+   can lower it to 50% or raise it to 95%.
 """
 
 from __future__ import annotations
@@ -32,13 +28,20 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import CandidateProfile, JD, JDRequirement, Resume
-from services.reranker import get_reranker
-
-
-# Sections farther than this are not worth reranking. This is not the pass bar.
+from services.llm_match import (
+    EVIDENCE_PACKET_LIMIT,
+    EVIDENCE_PER_REQUIREMENT,
+    apply_judgement,
+    build_user_prompt,
+    green_flag_texts,
+    pack_evidence,
+    request_judgement,
+)
+# Sections farther than this are not sent to the model. This is not the pass bar.
 RETRIEVAL_MIN_SIMILARITY = 0.30
 # Skill groups are short, so the section that actually names a tool can sit
-# outside a small neighbor list. Rerank a wide set and let the model choose.
+# outside a small neighbor list. Retrieve a wide set, then send the closest
+# few of each requirement to the model.
 TOP_K_CHUNKS = 32
 
 DEFAULT_MIN_SIMILARITY = 0.75
@@ -162,35 +165,6 @@ def summarize_match(
     }
 
 
-def _empty_requirement(requirement: JDRequirement, reason: str) -> Dict[str, Any]:
-    weight = float(requirement.weight if requirement.weight is not None else 1.0)
-    return {
-        "requirement_id": str(requirement.id),
-        "requirement_text": requirement.text,
-        "weight": weight,
-        "best_chunk_text": reason,
-        "best_chunk_type": None,
-        "cosine_distance": 1.0,
-        "raw_similarity": 0.0,
-        "similarity_score": 0.0,
-        "rerank_score": 0.0,
-        "matched": False,
-        "evidence": reason,
-    }
-
-
-async def _score_requirement_sections(
-    requirement_text: str,
-    shortlist: Sequence[Dict[str, Any]],
-) -> List[float]:
-    sections = [dict(row) for row in shortlist]
-
-    def _run() -> List[float]:
-        return get_reranker().score_sections(requirement_text, sections)
-
-    return await asyncio.to_thread(_run)
-
-
 async def calculate_match(
     jd_id: UUID | str,
     resume_id: UUID | str,
@@ -244,59 +218,72 @@ async def calculate_match(
             "message": "No embeddable requirements found for this Job Description.",
         }
 
-    matches_breakdown: List[Dict[str, Any]] = []
+    prepared: List[Dict[str, Any]] = []
 
     for req in requirements:
         weight = float(req.weight if req.weight is not None else 1.0)
-
-        if req.embedding is None:
-            matches_breakdown.append(
-                _empty_requirement(req, "No requirement embedding available")
+        shortlist: List[Dict[str, Any]] = []
+        if req.embedding is not None:
+            query = text(
+                """
+                SELECT
+                    id,
+                    chunk_type,
+                    chunk_text,
+                    (embedding <=> :req_embedding) AS distance
+                FROM resume_chunks
+                WHERE resume_id = :resume_id AND embedding IS NOT NULL
+                ORDER BY embedding <=> :req_embedding ASC
+                LIMIT :top_k;
+                """
             )
-            continue
-
-        query = text(
-            """
-            SELECT
-                id,
-                chunk_type,
-                chunk_text,
-                (embedding <=> :req_embedding) AS distance
-            FROM resume_chunks
-            WHERE resume_id = :resume_id AND embedding IS NOT NULL
-            ORDER BY embedding <=> :req_embedding ASC
-            LIMIT :top_k;
-            """
-        )
-        emb_str = f"[{','.join(str(float(x)) for x in req.embedding)}]"
-        best_res = await db.execute(
-            query,
-            {
-                "resume_id": str(resume_id),
-                "req_embedding": emb_str,
-                "top_k": TOP_K_CHUNKS,
-            },
-        )
-        candidates = [dict(row) for row in best_res.mappings().all()]
-        shortlist = shortlist_chunks(candidates)
-        if shortlist:
-            probabilities = await _score_requirement_sections(req.text, shortlist)
-        else:
-            probabilities = []
-        scored = score_shortlist(shortlist, probabilities, bar)
-        matches_breakdown.append({
+            emb_str = f"[{','.join(str(float(x)) for x in req.embedding)}]"
+            best_res = await db.execute(
+                query,
+                {
+                    "resume_id": str(resume_id),
+                    "req_embedding": emb_str,
+                    "top_k": TOP_K_CHUNKS,
+                },
+            )
+            candidates = [dict(row) for row in best_res.mappings().all()]
+            shortlist = shortlist_chunks(candidates)[:EVIDENCE_PER_REQUIREMENT]
+        prepared.append({
             "requirement_id": str(req.id),
-            "requirement_text": req.text,
+            "text": req.text,
             "weight": weight,
-            **scored,
+            "evidence": shortlist,
         })
 
-    summary = summarize_match(matches_breakdown, bar)
+    flags = green_flag_texts(jd.suggested_flags)
+    packet = pack_evidence(
+        [row["evidence"] for row in prepared],
+        per_limit=EVIDENCE_PER_REQUIREMENT,
+        total_limit=EVIDENCE_PACKET_LIMIT,
+    )
+    if packet:
+        user_prompt = build_user_prompt(prepared, flags, packet)
+
+        def _judge() -> Dict[str, Any]:
+            return request_judgement(user_prompt)
+
+        model_json = await asyncio.to_thread(_judge)
+    else:
+        model_json = {}
+    judged = apply_judgement(prepared, flags, packet, model_json, bar)
+
     return {
         **identity,
-        **summary,
+        "raw_average": judged["raw_average"],
+        "match_percentage": judged["match_percentage"],
+        "passed": judged["passed"],
+        "requirements_average": judged["requirements_average"],
+        "green_flags_average": judged["green_flags_average"],
+        "final_score": judged["final_score"],
         "total_requirements": len(requirements),
-        "matches": matches_breakdown,
+        "matched_requirements": judged["matched_requirements"],
+        "matches": judged["matches"],
+        "green_flag_matches": judged["green_flag_matches"],
     }
 
 

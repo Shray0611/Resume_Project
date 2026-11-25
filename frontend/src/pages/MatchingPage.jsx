@@ -25,6 +25,12 @@ function clearsBar(score, bar) {
   return Number(score) + 0.001 >= Number(bar);
 }
 
+function outOfFive(row) {
+  if (row?.final_score != null) return Number(row.final_score).toFixed(1);
+  if (row?.llm_score != null) return Number(row.llm_score).toFixed(0);
+  return null;
+}
+
 export default function MatchingPage() {
   const [jobs, setJobs] = useState([]);
   const [resumes, setResumes] = useState([]);
@@ -101,10 +107,21 @@ export default function MatchingPage() {
 
   const renderBreakdown = (result) => (
     <div className="mt-4 space-y-3">
+      {result.requirements_average != null && (
+        <p className="text-xs text-slate-500">
+          Requirements average {Number(result.requirements_average).toFixed(1)} / 5
+          {result.green_flags_average == null
+            ? '. No green flags, so this is the final score.'
+            : `. Green flags average ${Number(result.green_flags_average).toFixed(1)} / 5. Final is the average of those two.`}
+        </p>
+      )}
       {(result.matches || []).map((match) => {
         const effective = (match.similarity_score || 0) * 100;
         const raw = match.raw_similarity != null ? match.raw_similarity * 100 : null;
         const cleared = clearsBar(effective, minSimilarity);
+        const quotes = match.cited_chunks?.length ? match.cited_chunks : (
+          match.best_chunk_text ? [{ section: match.best_chunk_type, text: match.best_chunk_text, matched_evidence: '' }] : []
+        );
         return (
           <div
             key={match.requirement_id}
@@ -113,24 +130,47 @@ export default function MatchingPage() {
             <div className="flex justify-between gap-3 text-sm">
               <p className="font-medium text-slate-800">{match.requirement_text}</p>
               <span className={`shrink-0 font-semibold ${cleared ? 'text-indigo-600' : 'text-amber-700'}`}>
-                {effective.toFixed(1)}%
+                {match.llm_score != null ? `${match.llm_score} / 5` : `${effective.toFixed(1)}%`}
               </span>
             </div>
             <ScoreBar value={effective} bar={minSimilarity} />
             <p className={`text-xs mt-1 ${cleared ? 'text-emerald-700' : 'text-amber-800'}`}>
               {cleared ? `Clears the ${minSimilarity}% bar.` : `Under the ${minSimilarity}% bar.`}
+              {match.explanation ? ` ${match.explanation}` : ''}
             </p>
             {raw != null && (
               <p className="text-xs text-slate-400 mt-1">
-                Vector search placed this section at {raw.toFixed(1)}%. The reranker score above is the one that counts.
+                Vector search placed the closest section at {raw.toFixed(1)}% closeness. The 1–5 score is the match.
               </p>
             )}
-            <p className="text-xs text-slate-500 mt-2">
-              Best section ({match.best_chunk_type || 'n/a'}): {match.best_chunk_text}
-            </p>
+            {quotes.map((chunk, index) => (
+              <p key={`${match.requirement_id}-${index}`} className="text-xs text-slate-500 mt-2">
+                {chunk.section || 'section'}: {chunk.text}
+                {chunk.matched_evidence ? ` — ${chunk.matched_evidence}` : ''}
+              </p>
+            ))}
           </div>
         );
       })}
+      {(result.green_flag_matches || []).length > 0 && (
+        <div className="space-y-2 pt-2">
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Green flags</p>
+          {result.green_flag_matches.map((flag) => (
+            <div key={flag.green_flag_id || flag.green_flag} className="rounded-xl border border-slate-200 p-3">
+              <div className="flex justify-between gap-3 text-sm">
+                <p className="font-medium text-slate-800">{flag.green_flag}</p>
+                <span className="shrink-0 font-semibold text-indigo-600">{flag.llm_score} / 5</span>
+              </div>
+              {flag.explanation && <p className="text-xs text-slate-500 mt-1">{flag.explanation}</p>}
+              {(flag.cited_chunks || []).map((chunk, index) => (
+                <p key={`${flag.green_flag_id}-${index}`} className="text-xs text-slate-500 mt-2">
+                  {chunk.section || 'section'}: {chunk.text}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 
@@ -143,7 +183,7 @@ export default function MatchingPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-800">Matching engine</h1>
         <p className="text-slate-500 mt-1">
-          Rank candidates for one job, or rank every saved job for one candidate. Vector search finds the closest resume sections, then the reranker scores each requirement. The pass bar starts at 75%.
+          Rank candidates for one job, or rank every saved job for one candidate. Vector search finds the closest resume sections, then each requirement and green flag is scored from 1 to 5. A 5 is 100% on the bar. The pass bar starts at 75%.
         </p>
       </div>
 
@@ -184,7 +224,7 @@ export default function MatchingPage() {
         </div>
         <div className="text-sm text-slate-600">
           <span className="flex justify-between">
-            <span>Similarity bar</span>
+            <span>Pass bar</span>
             <span className="font-medium text-slate-800">{minSimilarity}%</span>
           </span>
           <div className="mt-2 flex items-center gap-3">
@@ -218,7 +258,7 @@ export default function MatchingPage() {
             </button>
           </div>
           <span className="mt-1 block text-xs text-slate-400">
-            The black line on each score is this bar. Drag it, or use − and +. Scores stay the same. Who passes changes right away.
+            The black line is this bar. A score of 4 out of 5 is 80%. Drag the bar, or use − and +. The scores stay the same. Who passes changes right away.
           </span>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -273,7 +313,8 @@ export default function MatchingPage() {
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-lg font-semibold text-slate-800">{row.match_percentage}%</p>
+                      <p className="text-lg font-semibold text-slate-800">{outOfFive(row) ? `${outOfFive(row)} / 5` : `${row.match_percentage}%`}</p>
+                      <p className="text-xs text-slate-400">{row.match_percentage}%</p>
                       <span
                         className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
                           clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
@@ -319,7 +360,8 @@ export default function MatchingPage() {
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-lg font-semibold text-slate-800">{row.match_percentage}%</p>
+                      <p className="text-lg font-semibold text-slate-800">{outOfFive(row) ? `${outOfFive(row)} / 5` : `${row.match_percentage}%`}</p>
+                      <p className="text-xs text-slate-400">{row.match_percentage}%</p>
                       <span
                         className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
                           clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
@@ -350,7 +392,8 @@ export default function MatchingPage() {
               </p>
             </div>
             <div className="text-right">
-              <p className="text-2xl font-bold">{pairResult.match_percentage}%</p>
+              <p className="text-2xl font-bold">{outOfFive(pairResult) ? `${outOfFive(pairResult)} / 5` : `${pairResult.match_percentage}%`}</p>
+              <p className="text-xs text-slate-400">{pairResult.match_percentage}%</p>
               <p className={`text-xs font-medium ${clearsBar(pairResult.match_percentage, minSimilarity) ? 'text-emerald-700' : 'text-amber-700'}`}>
                 {clearsBar(pairResult.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'} at {minSimilarity}%
               </p>
