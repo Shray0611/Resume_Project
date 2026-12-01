@@ -1,65 +1,92 @@
-import React from 'react';
-import { Briefcase, FileText, GitCompare, LayoutDashboard } from 'lucide-react';
+import React, { useState } from 'react';
+import { NavLink, Outlet } from 'react-router-dom';
+import { Briefcase, FileText, GitCompare, LayoutDashboard, Moon, Sun } from 'lucide-react';
+import { cn } from './ui';
 
 const NAV = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'resumes', label: 'Resumes', icon: FileText },
-  { id: 'jobs', label: 'Job Descriptions', icon: Briefcase },
-  { id: 'matching', label: 'Matching Engine', icon: GitCompare },
+  { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/resumes', label: 'Resumes', icon: FileText },
+  { to: '/roles', label: 'Roles', icon: Briefcase },
+  { to: '/matching', label: 'Matching', icon: GitCompare },
 ];
 
-export default function Layout({ view, onNavigate, children }) {
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="flex min-h-screen">
-        <aside className="hidden md:flex w-64 flex-col border-r border-slate-200 bg-white">
-          <div className="px-6 py-6 border-b border-slate-100">
-            <p className="text-xl font-bold tracking-tight">
-              Resume<span className="text-indigo-600">Screen</span>
-            </p>
-            <p className="text-xs text-slate-400 mt-1">AI screening workspace</p>
-          </div>
-          <nav className="flex-1 p-3 space-y-1">
-            {NAV.map((item) => {
-              const Icon = item.icon;
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onNavigate(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                    active
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
+export default function Layout({ children }) {
+  const body = children ?? <Outlet />;
+  const [light, setLight] = useState(() => document.documentElement.classList.contains('light'));
 
-        <div className="flex-1 min-w-0">
-          <header className="md:hidden sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3">
-            <p className="font-bold">Resume<span className="text-indigo-600">Screen</span></p>
-            <div className="flex gap-2 overflow-x-auto mt-3 pb-1">
-              {NAV.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => onNavigate(item.id)}
-                  className={`whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-medium ${
-                    view === item.id ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </header>
-          <main className="p-4 md:p-8 max-w-7xl mx-auto">{children}</main>
+  const toggleTheme = () => {
+    const next = !light;
+    setLight(next);
+    document.documentElement.classList.toggle('light', next);
+  };
+
+  return (
+    <div className="fixed inset-0 flex h-screen w-full overflow-hidden bg-background text-foreground">
+      <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:flex md:flex-col">
+        <div className="flex h-12 items-center gap-2 border-b border-sidebar-border px-4">
+          <span className="flex size-7 items-center justify-center rounded-md bg-primary text-[10px] font-bold text-primary-foreground">
+            H
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-sidebar-foreground">HeroScouter</p>
+            <p className="text-[10px] text-muted-foreground">Resume screening</p>
+          </div>
         </div>
+        <nav className="flex flex-1 flex-col gap-0.5 p-3">
+          {NAV.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  cn(
+                    'flex h-9 items-center gap-2.5 rounded-lg border px-3 text-sm font-medium transition-colors [&_svg]:size-4',
+                    isActive
+                      ? 'border-border bg-muted text-foreground'
+                      : 'border-transparent text-gray-1100 hover:bg-muted hover:text-foreground',
+                  )
+                }
+              >
+                <Icon />
+                <span className="truncate">{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+      </aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-background px-4">
+          <p className="text-sm font-medium md:hidden">HeroScouter</p>
+          <nav className="flex gap-1 overflow-x-auto md:hidden">
+            {NAV.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  cn(
+                    'whitespace-nowrap rounded-full border px-2.5 py-1 text-xs',
+                    isActive ? 'border-border bg-muted text-foreground' : 'border-transparent text-muted-foreground',
+                  )
+                }
+              >
+                {item.label}
+              </NavLink>
+            ))}
+          </nav>
+          <button
+            type="button"
+            aria-label={light ? 'Dark mode' : 'Light mode'}
+            onClick={toggleTheme}
+            className="ml-auto flex size-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            {light ? <Moon className="size-4" /> : <Sun className="size-4" />}
+          </button>
+        </header>
+        <main className="relative min-h-0 flex-1 overflow-hidden">{body}</main>
       </div>
     </div>
   );

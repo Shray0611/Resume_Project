@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Briefcase, FileText, Layers, UserCheck } from 'lucide-react';
 import { getDashboard } from '../api/client';
 
@@ -9,7 +10,7 @@ const CARDS = [
   { key: 'chunks_with_embeddings', label: 'Embedded chunks', icon: Layers },
 ];
 
-export default function OverviewPage({ onNavigate }) {
+export default function OverviewPage() {
   const [stats, setStats] = useState(null);
   const [error, setError] = useState('');
 
@@ -70,27 +71,27 @@ export default function OverviewPage({ onNavigate }) {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button
-          onClick={() => onNavigate('resumes')}
-          className="text-left bg-indigo-600 text-white rounded-2xl p-5 hover:bg-indigo-700 transition"
+        <Link
+          to="/resumes"
+          className="text-left bg-indigo-600 text-white rounded-2xl p-5 hover:bg-indigo-700 transition block"
         >
           <p className="font-semibold">Upload a resume</p>
           <p className="text-indigo-100 text-sm mt-1">Parse, review, and save a candidate profile.</p>
-        </button>
-        <button
-          onClick={() => onNavigate('jobs')}
-          className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-indigo-300 transition"
+        </Link>
+        <Link
+          to="/roles/new"
+          className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-indigo-300 transition block"
         >
-          <p className="font-semibold text-slate-800">Add a job description</p>
-          <p className="text-slate-500 text-sm mt-1">Parse a JD, review requirements, and save embeddings.</p>
-        </button>
-        <button
-          onClick={() => onNavigate('matching')}
-          className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-indigo-300 transition"
+          <p className="font-semibold text-slate-800">Add a role</p>
+          <p className="text-slate-500 text-sm mt-1">Parse a JD, review requirements, and save as version 1.</p>
+        </Link>
+        <Link
+          to="/matching"
+          className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-indigo-300 transition block"
         >
           <p className="font-semibold text-slate-800">Run matching</p>
           <p className="text-slate-500 text-sm mt-1">Rank every saved candidate against a JD.</p>
-        </button>
+        </Link>
       </div>
     </div>
   );

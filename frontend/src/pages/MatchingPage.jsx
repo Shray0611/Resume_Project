@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { listJobs, listResumes, matchPair, rankCandidates, rankJobs } from '../api/client';
 import { yearsLabel } from '../utils/formatProfile';
 
@@ -34,6 +35,8 @@ function outOfFive(row) {
 }
 
 export default function MatchingPage() {
+  const [searchParams] = useSearchParams();
+  const preselectedJd = searchParams.get('jd') || '';
   const [jobs, setJobs] = useState([]);
   const [resumes, setResumes] = useState([]);
   const [jdId, setJdId] = useState('');
@@ -51,11 +54,15 @@ export default function MatchingPage() {
       .then(([jobsRes, resumesRes]) => {
         setJobs(jobsRes.jds || []);
         setResumes(resumesRes.resumes || []);
-        if (jobsRes.jds?.[0]) setJdId(jobsRes.jds[0].id);
+        const pick =
+          preselectedJd && jobsRes.jds?.some((j) => j.id === preselectedJd)
+            ? preselectedJd
+            : jobsRes.jds?.[0]?.id;
+        if (pick) setJdId(pick);
         if (resumesRes.resumes?.[0]) setResumeId(resumesRes.resumes[0].id);
       })
       .catch((err) => setError(err.message));
-  }, []);
+  }, [preselectedJd]);
 
   const runRank = async () => {
     if (!jdId) return;

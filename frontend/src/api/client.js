@@ -86,6 +86,30 @@ export function saveJob(payload) {
   });
 }
 
+export function updateJob(jdId, payload) {
+  return request(`/api/v1/jds/${jdId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createJobVersion(jdId, payload) {
+  return request(`/api/v1/jds/${jdId}/versions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function patchJobStatus(jdId, status) {
+  return request(`/api/v1/jds/${jdId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
 export function matchPair(jdId, resumeId, minSimilarity = 0.75) {
   return request('/api/v1/match', {
     method: 'POST',

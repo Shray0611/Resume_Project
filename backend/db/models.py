@@ -166,6 +166,16 @@ class JD(Base):
             "suggested_flags": self.suggested_flags or {"green": [], "red": []},
             "embeddable_requirements": [r.text for r in (self.requirements_rel or [])],
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "jdVersion": (
+                (self.raw_payload or {}).get("jdVersion", 1)
+                if isinstance(self.raw_payload, dict)
+                else 1
+            ),
+            "roleKey": (
+                (self.raw_payload or {}).get("roleKey")
+                if isinstance(self.raw_payload, dict)
+                else None
+            ),
         }
 
     def __repr__(self) -> str:

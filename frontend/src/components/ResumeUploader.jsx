@@ -50,28 +50,28 @@ const ResumeUploader = ({ onUpload, isLoading, accept = '.pdf,.txt', title, hint
   };
 
   return (
-    <div 
-      className="border-2 border-dashed border-indigo-300 rounded-2xl p-12 text-center bg-white/70 backdrop-blur-sm transition-all hover:border-indigo-500 hover:bg-white/90"
+    <div
+      className="rounded-2xl border border-dashed border-gray-700 bg-secondary/40 p-12 text-center transition-colors hover:border-foreground hover:bg-secondary"
       onDrop={handleDrop}
       onDragOver={handleDragOver}
     >
       <div className="flex flex-col items-center gap-4">
-        <div className="p-4 bg-indigo-50 rounded-full">
-          <svg className="w-12 h-12 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="rounded-full border border-border bg-card p-4">
+          <svg className="size-12 text-muted-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
           </svg>
         </div>
         <div>
-          <p className="text-lg font-medium text-slate-700">{title || 'Drop a PDF or TXT file here'}</p>
-          <p className="text-sm text-slate-400 mt-1">or click to browse files</p>
-          <p className="text-xs text-slate-400 mt-1">{hint || 'PDF or TXT • Max 10MB'}</p>
-          <p className="text-xs text-indigo-500 mt-2">Parsed by the Python LLM service</p>
+          <p className="text-lg font-medium text-foreground">{title || 'Drop a PDF or TXT file here'}</p>
+          <p className="mt-1 text-sm text-muted-foreground">or click to browse files</p>
+          <p className="mt-1 text-xs text-muted-foreground">{hint || 'PDF or TXT • Max 10MB'}</p>
+          <p className="mt-2 text-xs text-gray-1100">Parsed by the Python LLM service</p>
         </div>
         
         {fileInfo && (
-          <div className="mt-2 px-4 py-2 bg-indigo-50 rounded-lg text-sm text-slate-600">
+          <div className="mt-2 rounded-lg border border-border bg-card px-4 py-2 text-sm text-foreground">
             <span className="font-medium">{fileInfo.name}</span>
-            <span className="text-slate-400 ml-2">({fileInfo.size})</span>
+            <span className="ml-2 text-muted-foreground">({fileInfo.size})</span>
           </div>
         )}
 
@@ -86,7 +86,7 @@ const ResumeUploader = ({ onUpload, isLoading, accept = '.pdf,.txt', title, hint
         <button
           onClick={() => fileInputRef.current.click()}
           disabled={isLoading}
-          className="mt-2 px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          className="btn-type mt-2 flex items-center gap-2 rounded-2xl border border-transparent bg-primary px-6 py-2.5 font-medium text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isLoading ? (
             <>
