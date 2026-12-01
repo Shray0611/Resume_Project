@@ -26,6 +26,8 @@ import re
 from typing import Dict, Any, List
 from pydantic import BaseModel, Field
 
+from services.geo_phone import format_period
+
 
 class ChunkItem(BaseModel):
     chunk_type: str = Field(
@@ -314,7 +316,7 @@ def chunk_resume(parsed_resume: Dict[str, Any]) -> List[ChunkItem]:
                 continue
             degree = _clean_str(edu.get("degree"))
             institution = _clean_str(edu.get("institution") or edu.get("school"))
-            period = _clean_str(edu.get("period") or edu.get("year"))
+            period = format_period(edu.get("period")) or _clean_str(edu.get("year"))
             details = _clean_str(edu.get("details") or edu.get("gpa"))
             if not degree and not institution:
                 continue

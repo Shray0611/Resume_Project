@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import MaskedField from './MaskedField';
 import Section from './Section';
+import { periodLabel, placeLabel } from '../utils/formatProfile';
 
 const formatAchievement = (item) => {
   if (!item) return '';
@@ -35,6 +36,11 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
           <span className="bg-white/20 text-white text-xs px-3 py-1 rounded-full">
             {fileName}
           </span>
+          {displayData.years_experience != null && (
+            <span className="bg-white text-indigo-700 text-xs font-semibold px-3 py-1 rounded-full">
+              {displayData.years_experience} years experience
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-3 flex-wrap">
           <button
@@ -72,8 +78,13 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
             <MaskedField label="Full Name" value={displayData.name} isMasked={!showOriginal} />
             <MaskedField label="Phone" value={displayData.contact?.phone || 'Not found'} isMasked={!showOriginal} />
             <MaskedField label="Email" value={displayData.contact?.email || 'Not found'} isMasked={!showOriginal} />
-            <MaskedField label="Location" value={displayData.contact?.location || 'Not found'} isMasked={false} />
+            <MaskedField label="Location" value={placeLabel(displayData.contact?.location) || 'Not found'} isMasked={false} />
             <MaskedField label="Domain" value={displayData.domain || 'Not found'} isMasked={false} />
+            <MaskedField
+              label="Years of experience"
+              value={displayData.years_experience != null ? `${displayData.years_experience} years` : 'Not found'}
+              isMasked={false}
+            />
           </div>
           {summary && (
             <div className="mt-3">
@@ -90,7 +101,9 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
               <div key={idx} className="border-l-2 border-indigo-200 pl-4 py-1">
                 <p className="font-semibold text-slate-800">{edu.institution || 'Institution not specified'}</p>
                 <p className="text-slate-600 text-sm">{edu.degree || ''}</p>
-                <p className="text-slate-400 text-xs">{edu.location || ''} {edu.period ? `| ${edu.period}` : ''}</p>
+                <p className="text-slate-400 text-xs">
+                  {placeLabel(edu.location)} {periodLabel(edu.period) ? `| ${periodLabel(edu.period)}` : ''}
+                </p>
               </div>
             ))
           ) : (
@@ -123,7 +136,11 @@ const ResumeViewer = ({ data, maskedData, fileName, onReset, footer }) => {
                     <p className="font-semibold text-slate-800">{exp.company || 'Company not specified'}</p>
                     {exp.role && <p className="text-sm text-indigo-600 font-medium">{exp.role}</p>}
                   </div>
-                  {exp.period && <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded">{exp.period}</span>}
+                  {periodLabel(exp.period) && (
+                    <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded">
+                      {periodLabel(exp.period)}
+                    </span>
+                  )}
                 </div>
                 {exp.bullets && exp.bullets.length > 0 && (
                   <ul className="mt-2 space-y-1 text-sm text-slate-600 list-disc list-inside">

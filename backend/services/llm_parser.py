@@ -20,6 +20,9 @@ from dotenv import load_dotenv
 from groq import Groq
 import pypdf
 
+from services.candidate_filters import experience_bounds, years_from_experience
+from services.geo_phone import nest_location, parse_period, place_label, with_extension
+
 load_dotenv()
 
 logger = logging.getLogger("llm_parser")
@@ -80,17 +83,17 @@ Return a JSON object with this exact structure:
 {{
   "name": "Full legal or professional name",
   "contact": {{
-    "phone": "Phone number or empty string",
+    "phone": null,
     "email": "Email address or empty string",
-    "location": "City, State/Country or empty string"
+    "location": {{"country": null, "state": null, "city": null}}
   }},
   "professional_summary": "3-6 sentence professional summary grounded only in the resume. Cover seniority, domain, strongest skills, and notable outcomes. If the resume already has a summary, rewrite it cleanly without adding new facts.",
   "experience": [
     {{
       "company": "Company name",
       "role": "Job title/role",
-      "period": "Start - End (or Present)",
-      "location": "City, Country or empty string",
+      "period": {{"start_date": "2021-01", "end_date": "Present"}},
+      "location": {{"country": null, "state": null, "city": null}},
       "bullets": [
         "Single verifiable achievement or responsibility",
         "Second isolated bullet"
@@ -104,8 +107,8 @@ Return a JSON object with this exact structure:
     {{
       "institution": "School/University name",
       "degree": "Degree and field of study",
-      "location": "Location or empty string",
-      "period": "Start - End year or empty string",
+      "location": {{"country": null, "state": null, "city": null}},
+      "period": {{"start_date": "2016", "end_date": "2020"}},
       "details": "GPA, honors, coursework only if present"
     }}
   ],
@@ -144,7 +147,10 @@ Rules:
 6. skills must be a flat array of distinct skill strings (languages, frameworks, tools, domains). Deduplicate.
 7. Write each technology in one common form, in skills, bullets, and project tech. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Apply that same pattern to other tools. Do not add a tool the resume does not mention, and do not rename companies or certifications.
 8. "domain" is exactly one of Technical, Sales, or Marketing. Decide from the jobs and skills, not from one side word. Technical is engineering, software, data, or AI. Sales is quota, closing, pipeline, prospecting, or account management. Marketing is brand, campaign, content, or social. A sales resume that mentions a CRM stays Sales. An engineering resume that mentions revenue once stays Technical.
-9. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string or empty array.
+9. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string, null, or empty array.
+9a. contact.phone is the number printed on the resume, or null when there is no phone. Include a calling code only when that code is printed on the resume. Do not add +91, +1, or any other code. Do not add a separate extension field.
+9b. contact.location is an object with country, state, and city. Each part is null unless that part is written on the resume. Do not guess a place from a school, an employer, a phone area code, or from this prompt.
+9c. experience.period and education.period are objects with start_date and end_date. Use Present when the role is current. Use null when a side is missing. Dates look like 2021-01 or 2020.
 10. Also include "summary" as an exact copy of professional_summary for compatibility.
 11. Only return valid JSON."""
 
@@ -174,7 +180,7 @@ Return a JSON object with this exact structure:
   "companyLogoUrl": null,
   "status": "active",
   "workLocation": "Remote / Onsite / Hybrid",
-  "location": "City, State or Country",
+  "location": {{"country": null, "state": null, "city": null}},
   "salaryMin": 100000,
   "salaryMax": 150000,
   "currency": "USD",
@@ -184,6 +190,8 @@ Return a JSON object with this exact structure:
   "domain": "Technical",
   "employmentType": "Full-time",
   "yoe": "e.g. 3-5 years",
+  "minYears": 3,
+  "maxYears": 5,
   "positions": 1,
   "h1bSponsorship": false,
   "interviewStages": null,
@@ -212,7 +220,9 @@ CRITICAL EXTRACTION RULES:
 7. Do not infer a personality from vague praise. Include a trait only when the job gives a concrete action, and then put employer-style traits in green, not in the core list. Skip commentary about past candidates, "keep reading", and sentences that only describe the company's bar.
 8. Use one common name for each technology. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Do not add a tool the job does not mention.
 9. "domain" is exactly one of Technical, Sales, or Marketing. Judge the role, not one side word. Technical is engineering, software, data, or AI. Sales is quota, closing, pipeline, prospecting, or account management. Marketing is brand, campaign, content, or social. A sales job that mentions a CRM stays Sales. An engineering job that mentions revenue once stays Technical.
-10. Do not return a responsibilities list, a second copy of the requirements, or any HTML. The core list and the green flags already hold that information. Return ONLY valid JSON."""
+10. Do not return a responsibilities list, a second copy of the requirements, or any HTML. The core list and the green flags already hold that information.
+11. "location" is an object with country, state, and city. Use null when a part is absent. "yoe" stays the words from the posting. "minYears" and "maxYears" are integers. A range such as 2-6 years sets both. A plus such as 3+ sets minYears and leaves maxYears null. One number such as 5 years sets both to that number. When the posting gives no years, leave both null.
+12. Return ONLY valid JSON."""
 
 
 # ─────────────────────────────────────────────────────────────
@@ -347,8 +357,12 @@ def _normalize_experience(raw_exp: Any) -> List[Dict[str, Any]]:
         clean_exp.append({
             "company": str(job.get("company") or job.get("company_name") or "Company").strip(),
             "role": str(job.get("role") or job.get("title") or job.get("position") or "Role").strip(),
-            "period": str(job.get("period") or job.get("dates") or "").strip(),
-            "location": str(job.get("location") or "").strip(),
+            "period": parse_period(
+                job.get("period") or job.get("dates"),
+                job.get("start_date") or job.get("startDate") or job.get("start"),
+                job.get("end_date") or job.get("endDate") or job.get("end"),
+            ),
+            "location": nest_location(job.get("location")),
             "bullets": bullets,
         })
     return clean_exp
@@ -368,8 +382,12 @@ def _normalize_education(raw_edu: Any) -> List[Dict[str, Any]]:
         clean.append({
             "institution": institution or "Institution",
             "degree": degree,
-            "location": str(item.get("location") or "").strip(),
-            "period": str(item.get("period") or item.get("year") or "").strip(),
+            "location": nest_location(item.get("location")),
+            "period": parse_period(
+                item.get("period") or item.get("year"),
+                item.get("start_date") or item.get("startDate") or item.get("start"),
+                item.get("end_date") or item.get("endDate") or item.get("end"),
+            ),
             "details": str(item.get("details") or item.get("gpa") or "").strip(),
         })
     return clean
@@ -650,9 +668,11 @@ def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
     certifications = normalized.get("certifications") or []
     return {
         "name": normalized["name"],
+        "domain": normalized.get("domain"),
         "contact": normalized["contact"],
         "professional_summary": normalized["professional_summary"],
         "summary": normalized["professional_summary"],
+        "years_experience": normalized.get("years_experience"),
         "experience": normalized["experience"],
         "skills": normalized["skills"],
         "education": normalized["education"],
@@ -662,6 +682,24 @@ def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def reshape_saved_resume(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the phone code and nested dates without rewriting the rest of a saved resume."""
+    out = dict(data or {})
+    contact = out.get("contact") if isinstance(out.get("contact"), dict) else {}
+    place = nest_location(contact.get("location") or out.get("location"))
+    out["contact"] = {
+        "phone": with_extension(contact.get("phone") or out.get("phone"), place.get("country")),
+        "email": str(contact.get("email") or out.get("email") or "").strip(),
+        "location": place,
+    }
+    out["experience"] = _normalize_experience(
+        out.get("experience") or out.get("work_experience") or []
+    )
+    out["education"] = _normalize_education(out.get("education") or [])
+    out["years_experience"] = years_from_experience(out["experience"])
+    return out
+
+
 def make_candidate_key(data: Dict[str, Any]) -> str:
     """Stable identity for 'one current approved profile per candidate'."""
     contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
@@ -669,7 +707,7 @@ def make_candidate_key(data: Dict[str, Any]) -> str:
     if email:
         return f"email:{email}"
     name = re.sub(r"\s+", " ", str(data.get("name") or "unknown").strip().lower())
-    location = str(contact.get("location") or data.get("location") or "").strip().lower()
+    location = place_label(contact.get("location") or data.get("location")).lower()
     if location:
         return f"name:{name}|loc:{location}"
     return f"name:{name}"
@@ -684,10 +722,11 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
     contact = out.get("contact")
     if not isinstance(contact, dict):
         contact = {}
+    place = nest_location(contact.get("location") or out.get("location"))
     out["contact"] = {
-        "phone": str(contact.get("phone") or out.get("phone") or "").strip(),
+        "phone": with_extension(contact.get("phone") or out.get("phone"), place.get("country")),
         "email": str(contact.get("email") or out.get("email") or "").strip(),
-        "location": str(contact.get("location") or out.get("location") or "").strip(),
+        "location": place,
     }
 
     summary = str(
@@ -714,6 +753,7 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
         out.get("experience") or out.get("work_experience") or out.get("employment_history") or []
     )
     out["education"] = _normalize_education(out.get("education") or [])
+    out["years_experience"] = years_from_experience(out["experience"])
 
     awards_raw = out.get("achievements_and_awards")
     if not awards_raw:
@@ -784,6 +824,15 @@ def _plain_requirement(value: str) -> str:
     return cleaned
 
 
+def _optional_year(value: Any) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def _to_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
@@ -805,7 +854,9 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["companyLogoUrl"] = out.get("companyLogoUrl") or None
     out["status"] = str(out.get("status") or "active").strip()
     out["workLocation"] = str(out.get("workLocation") or "Remote").strip()
-    out["location"] = str(out.get("location") or "").strip()
+    place = nest_location(out.get("location"))
+    out["place"] = place
+    out["location"] = place_label(place)
     out["salaryMin"] = _to_float(out.get("salaryMin"))
     out["salaryMax"] = _to_float(out.get("salaryMax"))
     out["currency"] = str(out.get("currency") or "USD").strip() or "USD"
@@ -814,16 +865,21 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["jobCategory"] = str(out.get("jobCategory") or "Engineering").strip()
     out["domain"] = _canonical_domain(out.get("domain"))
     out["employmentType"] = str(out.get("employmentType") or "Full-time").strip()
-    out["yoe"] = str(out.get("yoe") or "0+").strip()
+    out["yoe"] = str(out.get("yoe") or "").strip()
+    low, high = experience_bounds(out["yoe"])
+    explicit_min = _optional_year(out.get("minYears"))
+    explicit_max = _optional_year(out.get("maxYears"))
+    out["minYears"] = low if low is not None else explicit_min
+    out["maxYears"] = high if high is not None else explicit_max
     out["positions"] = _to_int(out.get("positions"), 1)
     out["h1bSponsorship"] = _to_bool(out.get("h1bSponsorship"), False)
     out["interviewStages"] = out.get("interviewStages") or None
     out["responsibilities"] = ""
     out["requirements"] = ""
     out["benefits"] = str(out.get("benefits") or "")
-    out["responsibilitiesHtml"] = ""
-    out["requirementsHtml"] = ""
-    out["benefitsHtml"] = ""
+    out.pop("responsibilitiesHtml", None)
+    out.pop("requirementsHtml", None)
+    out.pop("benefitsHtml", None)
 
     # Ensure embeddable_requirements is a list of strings
     reqs = out.get("embeddable_requirements", [])
@@ -880,14 +936,21 @@ def mask_pii(data: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 contact["email"] = "***@***"
 
-        phone = contact.get("phone", "")
+        phone = str(contact.get("phone") or "")
         if phone:
-            digits = re.sub(r"\D", "", phone)
-            if len(digits) > 4:
-                last4 = digits[-4:]
-                masked_len = min(len(digits) - 4, 6)
-                contact["phone"] = f"{'*' * masked_len}{last4}"
+            code = re.match(r"^(\+\d+)\s*(.*)$", phone.strip())
+            if code:
+                national = re.sub(r"\D", "", code.group(2))
+                tail = national[-4:] if national else ""
+                hidden = "*" * max(len(national) - 4, 0)
+                contact["phone"] = f"{code.group(1)} {hidden}{tail}".strip()
             else:
-                contact["phone"] = "***-***-****"
+                digits = re.sub(r"\D", "", phone)
+                if len(digits) > 4:
+                    last4 = digits[-4:]
+                    masked_len = min(len(digits) - 4, 6)
+                    contact["phone"] = f"{'*' * masked_len}{last4}"
+                else:
+                    contact["phone"] = "***-***-****"
 
     return masked

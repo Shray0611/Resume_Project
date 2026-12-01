@@ -6,7 +6,9 @@ candidate resumes, and the Phase 4 Core Matching Engine.
 """
 
 from typing import List, Optional, Dict, Any, Union
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+
+from services.geo_phone import nest_location, place_label
 
 
 # ─────────────────────────────────────────────────────────────
@@ -51,7 +53,11 @@ class JDIngestPayload(BaseModel):
     companyLogoUrl: Optional[str] = Field(default=None, description="URL to company logo")
     status: str = Field(default="active", description="Job posting status")
     workLocation: str = Field(default="Remote", description="e.g. 'Remote', 'Onsite', 'Hybrid'")
-    location: str = Field(default="", description="Location, e.g. 'San Francisco, CA' or 'United States'")
+    location: str = Field(default="", description="Readable place, such as City, State, Country")
+    place: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Nested country, state, and city. Missing parts are null.",
+    )
     salaryMin: Optional[float] = Field(default=None, description="Minimum base salary")
     salaryMax: Optional[float] = Field(default=None, description="Maximum base salary")
     currency: str = Field(default="USD", description="Currency symbol/code, e.g. 'USD'")
@@ -60,16 +66,15 @@ class JDIngestPayload(BaseModel):
     jobCategory: str = Field(default="Engineering", description="e.g. 'Software Development'")
     domain: str = Field(default="Technical", description="Technical, Sales, or Marketing")
     employmentType: str = Field(default="Full-time", description="e.g. 'Full-time', 'Contract'")
-    yoe: str = Field(default="0+", description="Years of experience requirement, e.g. '3-5 years'")
+    yoe: str = Field(default="", description="Years of experience as written, e.g. '3-5 years'")
+    minYears: Optional[int] = Field(default=None, description="Minimum years when the posting states one")
+    maxYears: Optional[int] = Field(default=None, description="Maximum years when the posting states one")
     positions: int = Field(default=1, description="Number of open positions")
     h1bSponsorship: bool = Field(default=False, description="Visa / H1B sponsorship availability")
     interviewStages: Optional[str] = Field(default=None, description="Overview of interview stages")
-    responsibilities: str = Field(default="", description="Raw plain text responsibilities")
-    requirements: str = Field(default="", description="Raw plain text requirements")
-    benefits: str = Field(default="", description="Raw plain text benefits")
-    responsibilitiesHtml: str = Field(default="", description="HTML formatted responsibilities")
-    requirementsHtml: str = Field(default="", description="HTML formatted requirements")
-    benefitsHtml: str = Field(default="", description="HTML formatted benefits")
+    responsibilities: str = Field(default="", description="Unused. Requirements already hold the work.")
+    requirements: str = Field(default="", description="Unused. Embeddable requirements hold the work.")
+    benefits: str = Field(default="", description="Plain text benefits")
 
     embeddable_requirements: List[str] = Field(
         default_factory=list,
@@ -80,6 +85,18 @@ class JDIngestPayload(BaseModel):
         default_factory=SuggestedFlags,
         description="Green (responsibilities & nice-to-haves) and red flags."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fold_location(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        location = data.get("location")
+        if isinstance(location, dict) and not data.get("place"):
+            data = dict(data)
+            data["place"] = nest_location(location)
+            data["location"] = place_label(data["place"])
+        return data
 
 
 class JDIngestResponse(BaseModel):
@@ -225,16 +242,47 @@ class MatchResponse(BaseModel):
     rank: Optional[int] = None
 
 
+class ShortlistCandidate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    resume_id: str
+    candidate_name: str
+    candidate_email: Optional[str] = None
+    domain: Optional[str] = None
+    years_experience: Optional[int] = None
+    similarity_percentage: float = 0
+    rank: Optional[int] = None
+    reason: Optional[str] = None
+
+
+class ShortlistJob(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    jd_id: str
+    job_title: str
+    company: str
+    domain: Optional[str] = None
+    min_years: Optional[int] = None
+    max_years: Optional[int] = None
+    similarity_percentage: float = 0
+    rank: Optional[int] = None
+    reason: Optional[str] = None
+
+
 class RankCandidatesResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     jd_id: str
     job_title: str
     company: str
-    min_similarity: float = 0.75
+    domain: Optional[str] = None
+    min_years: Optional[int] = None
+    max_years: Optional[int] = None
     candidates_evaluated: int
-    passed_count: int
-    rankings: List[MatchResponse]
+    kept_count: int = 0
+    passed_count: int = 0
+    rankings: List[ShortlistCandidate]
+    filtered_out: List[ShortlistCandidate] = Field(default_factory=list)
 
 
 class RankJobsResponse(BaseModel):
@@ -243,7 +291,10 @@ class RankJobsResponse(BaseModel):
     resume_id: str
     candidate_name: str
     candidate_email: Optional[str] = None
-    min_similarity: float = 0.75
+    domain: Optional[str] = None
+    years_experience: Optional[int] = None
     jobs_evaluated: int
-    passed_count: int
-    rankings: List[MatchResponse]
+    kept_count: int = 0
+    passed_count: int = 0
+    rankings: List[ShortlistJob]
+    filtered_out: List[ShortlistJob] = Field(default_factory=list)

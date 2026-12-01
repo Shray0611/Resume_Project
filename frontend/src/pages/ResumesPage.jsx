@@ -4,6 +4,11 @@ import ResumeViewer from '../components/ResumeViewer';
 import { listResumes, parseResumeFile, saveResume, getResume } from '../api/client';
 import { maskPII, profileToViewerData } from '../utils/maskPii';
 
+function candidateYears(item) {
+  const years = item?.years_experience ?? item?.profile?.years_experience;
+  return years != null ? `${years} years` : 'Years not found';
+}
+
 export default function ResumesPage() {
   const [items, setItems] = useState([]);
   const [loadingList, setLoadingList] = useState(true);
@@ -116,6 +121,8 @@ export default function ResumesPage() {
                   >
                     <p className="font-medium text-slate-800 text-sm">{item.name}</p>
                     <p className="text-xs text-slate-500 mt-1">
+                      {candidateYears(item)}
+                      {' · '}
                       {item.profile?.email || 'No email'} · {item.chunks_count} chunks · {item.embeddings_count} embeddings
                     </p>
                     {item.profile?.is_current && (

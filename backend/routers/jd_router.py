@@ -14,8 +14,11 @@ from sqlalchemy import select, func
 from db.session import get_db, is_disconnect_error, reset_session
 from db.models import JD, JDRequirement
 from schemas.llm_schemas import JDIngestPayload
+from services.candidate_filters import canonical_domain
 from services.embedding import embed_batch
+from services.geo_phone import nest_location, place_label
 from services.llm_parser import parse_jd, extract_text_from_pdf, normalize_jd_data
+from services.places import remember_place
 
 logger = logging.getLogger("jd_ingestion")
 router = APIRouter(prefix="/api/v1", tags=["Job Descriptions"])
@@ -35,6 +38,8 @@ async def _extract_upload_text(file: UploadFile) -> str:
 
 async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dict[str, Any]:
     payload = JDIngestPayload(**normalize_jd_data(payload.model_dump()))
+    place = nest_location(payload.place or payload.location)
+    ids = await remember_place(db, place)
     jd = JD(
         title=payload.title,
         company=payload.company,
@@ -45,15 +50,21 @@ async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dic
         company_logo_url=payload.companyLogoUrl,
         status=payload.status,
         work_location=payload.workLocation,
-        location=payload.location,
+        location=place_label(place) or None,
+        country_code=ids["country_code"],
+        state_code=ids["state_code"],
+        city_code=ids["city_code"],
         salary_min=payload.salaryMin,
         salary_max=payload.salaryMax,
         currency=payload.currency,
         equity_min=payload.equityMin,
         equity_max=payload.equityMax,
         job_category=payload.jobCategory,
+        domain=canonical_domain(payload.domain),
         employment_type=payload.employmentType,
-        yoe=payload.yoe,
+        yoe=payload.yoe or None,
+        min_experience=payload.minYears,
+        max_experience=payload.maxYears,
         positions=payload.positions,
         h1b_sponsorship=payload.h1bSponsorship,
         visa_sponsored=payload.h1bSponsorship,
@@ -61,11 +72,12 @@ async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dic
         responsibilities=payload.responsibilities,
         requirements=payload.requirements,
         benefits=payload.benefits,
-        responsibilities_html=payload.responsibilitiesHtml,
-        requirements_html=payload.requirementsHtml,
-        benefits_html=payload.benefitsHtml,
         suggested_flags=payload.suggested_flags.model_dump(),
-        raw_payload=payload.model_dump(by_alias=True),
+        raw_payload={
+            **payload.model_dump(by_alias=True),
+            "place": place,
+            "location": place_label(place),
+        },
     )
     req_texts: List[str] = [
         req.strip()

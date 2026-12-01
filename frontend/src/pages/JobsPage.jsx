@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import ResumeUploader from '../components/ResumeUploader';
 import { getJob, listJobs, parseJobFile, parseJobText, saveJob } from '../api/client';
+import { placeLabel, yearsLabel } from '../utils/formatProfile';
 
 const emptyFlags = { green: [], red: [], confirm: [] };
 
@@ -161,7 +162,7 @@ export default function JobsPage() {
                   >
                     <p className="font-medium text-slate-800 text-sm">{job.title}</p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {job.company} · {job.workLocation || job.location || 'Location n/a'}
+                      {job.company} · {job.workLocation || placeLabel(job.location) || 'Location n/a'}
                     </p>
                     <p className="text-xs text-slate-400 mt-1">
                       {job.requirements_count || 0} requirements · {job.embeddings_count || 0} embeddings
@@ -230,7 +231,7 @@ export default function JobsPage() {
                   <label key={key} className="text-xs text-slate-500">
                     {label}
                     <input
-                      value={form[key] || ''}
+                      value={key === 'location' ? placeLabel(form[key]) : (form[key] || '')}
                       onChange={(e) => setField(key, e.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800"
                     />
@@ -309,8 +310,10 @@ export default function JobsPage() {
               </div>
               <div className="flex flex-wrap gap-2 text-xs">
                 <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.workLocation || 'n/a'}</span>
-                <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.location || 'n/a'}</span>
-                <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.yoe || 'YOE n/a'}</span>
+                <span className="bg-slate-100 px-2 py-1 rounded-lg">{placeLabel(selected.location) || 'n/a'}</span>
+                <span className="bg-slate-100 px-2 py-1 rounded-lg">
+                  {yearsLabel(selected.minExperience, selected.maxExperience, selected.yoe) || 'YOE n/a'}
+                </span>
                 <span className="bg-slate-100 px-2 py-1 rounded-lg">{selected.domain || 'Domain n/a'}</span>
                 <span className="bg-indigo-50 text-indigo-700 px-2 py-1 rounded-lg">
                   {selected.embeddings_count || 0} embeddings

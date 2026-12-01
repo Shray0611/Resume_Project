@@ -259,9 +259,14 @@ async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             )
         )
         current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
+        years = resume.years_experience
+        if years is None and current_profile is not None:
+            years = current_profile.years_experience
         items.append({
             "id": str(resume.id),
             "name": resume.name,
+            "domain": resume.domain or (current_profile.domain if current_profile else None),
+            "years_experience": years,
             "created_at": resume.created_at.isoformat() if resume.created_at else None,
             "chunks_count": int(chunk_count_res.scalar() or 0),
             "embeddings_count": int(embedded_res.scalar() or 0),
@@ -335,6 +340,10 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
     return {
         "id": str(resume.id),
         "name": resume.name,
+        "domain": resume.domain or (current_profile.domain if current_profile else None),
+        "years_experience": resume.years_experience
+        if resume.years_experience is not None
+        else (current_profile.years_experience if current_profile else normalized.get("years_experience")),
         "created_at": resume.created_at.isoformat() if resume.created_at else None,
         "raw_parsed": normalized,
         "profile": profile_dict,

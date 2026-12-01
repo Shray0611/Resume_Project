@@ -10,9 +10,14 @@ Runs on app startup to:
 Idempotent — safe to run on every boot.
 """
 
+import json
+
 from sqlalchemy import text
 from db.session import engine
 from db.models import Base
+from services.candidate_filters import canonical_domain, experience_bounds, infer_domain, years_from_experience
+from services.geo_phone import COUNTRIES, dial_code, nest_location, place_keys, place_label
+from services.llm_parser import reshape_saved_resume
 
 
 async def init_db() -> None:
@@ -26,7 +31,10 @@ async def init_db() -> None:
         # ── 1. Enable pgvector ───────────────────────────────
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
-        # ── 2. Create tables from ORM metadata ───────────────
+        # ── 2. Replace random place ids with stable codes ────
+        await _retire_uuid_places(conn)
+
+        # ── 3. Create tables from ORM metadata ───────────────
         await conn.run_sync(Base.metadata.create_all)
 
         # ── 3. Add Phase 2 columns to jds if not present ────
@@ -47,17 +55,16 @@ async def init_db() -> None:
                     ADD COLUMN IF NOT EXISTS equity_min NUMERIC,
                     ADD COLUMN IF NOT EXISTS equity_max NUMERIC,
                     ADD COLUMN IF NOT EXISTS job_category VARCHAR(150),
+                    ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
                     ADD COLUMN IF NOT EXISTS employment_type VARCHAR(100),
                     ADD COLUMN IF NOT EXISTS yoe VARCHAR(100),
+                    ADD COLUMN IF NOT EXISTS min_experience INTEGER,
                     ADD COLUMN IF NOT EXISTS positions INTEGER DEFAULT 1,
                     ADD COLUMN IF NOT EXISTS h1b_sponsorship BOOLEAN DEFAULT FALSE,
                     ADD COLUMN IF NOT EXISTS interview_stages TEXT,
                     ADD COLUMN IF NOT EXISTS responsibilities TEXT,
                     ADD COLUMN IF NOT EXISTS requirements TEXT,
                     ADD COLUMN IF NOT EXISTS benefits TEXT,
-                    ADD COLUMN IF NOT EXISTS responsibilities_html TEXT,
-                    ADD COLUMN IF NOT EXISTS requirements_html TEXT,
-                    ADD COLUMN IF NOT EXISTS benefits_html TEXT,
                     ADD COLUMN IF NOT EXISTS suggested_flags JSONB DEFAULT '{"green": [], "red": []}'::jsonb,
                     ADD COLUMN IF NOT EXISTS raw_payload JSONB;
                 """
@@ -121,4 +128,301 @@ async def init_db() -> None:
             )
         )
 
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE resumes
+                    ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
+                    ADD COLUMN IF NOT EXISTS years_experience INTEGER
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE candidate_profiles
+                    ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
+                    ADD COLUMN IF NOT EXISTS years_experience INTEGER
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jds
+                    DROP COLUMN IF EXISTS responsibilities_html,
+                    DROP COLUMN IF EXISTS requirements_html,
+                    DROP COLUMN IF EXISTS benefits_html
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jds
+                    DROP COLUMN IF EXISTS country_name,
+                    DROP COLUMN IF EXISTS state_id,
+                    DROP COLUMN IF EXISTS city_id,
+                    ADD COLUMN IF NOT EXISTS max_experience INTEGER,
+                    ADD COLUMN IF NOT EXISTS country_code VARCHAR(2),
+                    ADD COLUMN IF NOT EXISTS state_code VARCHAR(16),
+                    ADD COLUMN IF NOT EXISTS city_code VARCHAR(32)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE candidate_profiles
+                    DROP COLUMN IF EXISTS country_name,
+                    DROP COLUMN IF EXISTS state_id,
+                    DROP COLUMN IF EXISTS city_id,
+                    ADD COLUMN IF NOT EXISTS country_code VARCHAR(2),
+                    ADD COLUMN IF NOT EXISTS state_code VARCHAR(16),
+                    ADD COLUMN IF NOT EXISTS city_code VARCHAR(32)
+                """
+            )
+        )
+        await _seed_countries(conn)
+        await _backfill_filters(conn)
+        await _link_place_codes(conn)
+
     print("✅  Database initialized — extension, tables, candidate_profiles, and HNSW indexes ready.")
+
+
+async def _link_place_codes(conn) -> None:
+    """Point profile and job place columns at countries, states, and cities."""
+    links = (
+        ("jds", "country_code", "countries", "code", "fk_jds_country_code"),
+        ("jds", "state_code", "states", "code", "fk_jds_state_code"),
+        ("jds", "city_code", "cities", "code", "fk_jds_city_code"),
+        ("candidate_profiles", "country_code", "countries", "code", "fk_profiles_country_code"),
+        ("candidate_profiles", "state_code", "states", "code", "fk_profiles_state_code"),
+        ("candidate_profiles", "city_code", "cities", "code", "fk_profiles_city_code"),
+    )
+    for table, column, target, target_column, name in links:
+        found = await conn.execute(
+            text("SELECT 1 FROM pg_constraint WHERE conname = :name"),
+            {"name": name},
+        )
+        if found.scalar():
+            continue
+        await conn.execute(
+            text(
+                f"""
+                ALTER TABLE {table}
+                ADD CONSTRAINT {name}
+                FOREIGN KEY ({column}) REFERENCES {target}({target_column})
+                ON DELETE SET NULL
+                """
+            )
+        )
+
+
+async def _retire_uuid_places(conn) -> None:
+    """Drop the old country-name and UUID place tables so codes can be created."""
+    found = await conn.execute(
+        text(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'countries' AND column_name = 'code'
+            """
+        )
+    )
+    if found.scalar():
+        return
+    await conn.execute(text("DROP TABLE IF EXISTS cities"))
+    await conn.execute(text("DROP TABLE IF EXISTS states"))
+    await conn.execute(text("DROP TABLE IF EXISTS countries"))
+
+
+async def _seed_countries(conn) -> None:
+    for code, name, dial, _aliases in COUNTRIES:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO countries (code, name, dial_code)
+                VALUES (:code, :name, :dial)
+                ON CONFLICT (code) DO UPDATE
+                SET name = EXCLUDED.name, dial_code = EXCLUDED.dial_code
+                """
+            ),
+            {"code": code, "name": name, "dial": dial},
+        )
+
+
+async def _place_ids(conn, place: dict):
+    keys = place_keys(place)
+    country = keys["country_code"]
+    state_code = keys["state_code"]
+    city_code = keys["city_code"]
+    if not country or not isinstance(place, dict):
+        return None, None, None
+    await conn.execute(
+        text(
+            """
+            INSERT INTO countries (code, name, dial_code)
+            VALUES (:code, :name, :dial)
+            ON CONFLICT (code) DO NOTHING
+            """
+        ),
+        {
+            "code": country,
+            "name": place.get("country") or country,
+            "dial": dial_code(place.get("country")) or "",
+        },
+    )
+    if state_code and place.get("state"):
+        await conn.execute(
+            text(
+                """
+                INSERT INTO states (code, country_code, name)
+                VALUES (:code, :country, :name)
+                ON CONFLICT (code) DO NOTHING
+                """
+            ),
+            {"code": state_code, "country": country, "name": place["state"]},
+        )
+    if city_code and place.get("city"):
+        await conn.execute(
+            text(
+                """
+                INSERT INTO cities (code, state_code, country_code, name)
+                VALUES (:code, :state_code, :country, :name)
+                ON CONFLICT (code) DO NOTHING
+                """
+            ),
+            {
+                "code": city_code,
+                "state_code": state_code,
+                "country": country,
+                "name": place["city"],
+            },
+        )
+    return country, state_code, city_code
+
+
+async def _backfill_filters(conn) -> None:
+    """Copy domain, year bounds, phone codes, and places onto rows already saved."""
+    jobs = await conn.execute(text("SELECT id, yoe, domain, location, raw_payload FROM jds"))
+    for row in jobs.mappings():
+        payload = dict(row["raw_payload"]) if isinstance(row["raw_payload"], dict) else {}
+        requirements = payload.get("embeddable_requirements") or []
+        requirement_text = " ".join(str(item) for item in requirements) if isinstance(requirements, list) else ""
+        domain = canonical_domain(row["domain"] or payload.get("domain")) or infer_domain(
+            f"{payload.get('title') or ''} {payload.get('jobCategory') or ''} {requirement_text}"
+        )
+        low, high = experience_bounds(row["yoe"])
+        if low is None:
+            low = payload.get("minYears") if isinstance(payload.get("minYears"), int) else None
+        if high is None:
+            high = payload.get("maxYears") if isinstance(payload.get("maxYears"), int) else None
+        place = nest_location(payload.get("place") or payload.get("location") or row["location"])
+        country, state_code, city_code = await _place_ids(conn, place)
+        label = place_label(place) or row["location"]
+        payload["place"] = place
+        payload["minYears"] = low
+        payload["maxYears"] = high
+        if label:
+            payload["location"] = label
+        await conn.execute(
+            text(
+                """
+                UPDATE jds
+                SET domain = :domain,
+                    min_experience = :min_experience,
+                    max_experience = :max_experience,
+                    location = :location,
+                    country_code = :country,
+                    state_code = :state_code,
+                    city_code = :city_code,
+                    raw_payload = CAST(:raw AS jsonb)
+                WHERE id = :id
+                """
+            ),
+            {
+                "id": row["id"],
+                "domain": domain,
+                "min_experience": low,
+                "max_experience": high,
+                "location": label,
+                "country": country,
+                "state_code": state_code,
+                "city_code": city_code,
+                "raw": json.dumps(payload),
+            },
+        )
+
+    resumes = await conn.execute(text("SELECT id, raw_parsed FROM resumes"))
+    for row in resumes.mappings():
+        parsed = row["raw_parsed"] if isinstance(row["raw_parsed"], dict) else {}
+        reshaped = reshape_saved_resume(parsed)
+        experience = reshaped.get("experience") if isinstance(reshaped.get("experience"), list) else []
+        skills = reshaped.get("skills") if isinstance(reshaped.get("skills"), list) else []
+        roles = " ".join(str((job or {}).get("role") or "") for job in experience if isinstance(job, dict))
+        domain = canonical_domain(parsed.get("domain")) or infer_domain(
+            f"{roles} {' '.join(str(skill) for skill in skills)}"
+        )
+        years = reshaped.get("years_experience")
+        if years is None:
+            years = years_from_experience(experience)
+        await conn.execute(
+            text(
+                """
+                UPDATE resumes
+                SET domain = :domain,
+                    years_experience = :years,
+                    raw_parsed = CAST(:raw AS jsonb)
+                WHERE id = :id
+                """
+            ),
+            {"id": row["id"], "domain": domain, "years": years, "raw": json.dumps(reshaped)},
+        )
+
+    profiles = await conn.execute(
+        text("SELECT id, phone, location, experience, profile_json FROM candidate_profiles")
+    )
+    for row in profiles.mappings():
+        profile = row["profile_json"] if isinstance(row["profile_json"], dict) else {}
+        reshaped = reshape_saved_resume(profile or {"experience": row["experience"], "location": row["location"], "phone": row["phone"]})
+        contact = reshaped.get("contact") if isinstance(reshaped.get("contact"), dict) else {}
+        place = contact.get("location") if isinstance(contact.get("location"), dict) else nest_location(row["location"])
+        country, state_code, city_code = await _place_ids(conn, place)
+        experience = reshaped.get("experience") if isinstance(reshaped.get("experience"), list) else []
+        skills = reshaped.get("skills") if isinstance(reshaped.get("skills"), list) else []
+        roles = " ".join(str((job or {}).get("role") or "") for job in experience if isinstance(job, dict))
+        domain = canonical_domain(profile.get("domain")) or infer_domain(
+            f"{roles} {' '.join(str(skill) for skill in skills)}"
+        )
+        years = years_from_experience(experience)
+        await conn.execute(
+            text(
+                """
+                UPDATE candidate_profiles
+                SET domain = :domain,
+                    years_experience = :years,
+                    phone = :phone,
+                    location = :location,
+                    country_code = :country,
+                    state_code = :state_code,
+                    city_code = :city_code,
+                    experience = CAST(:experience AS jsonb),
+                    education = CAST(:education AS jsonb),
+                    profile_json = CAST(:profile AS jsonb)
+                WHERE id = :id
+                """
+            ),
+            {
+                "id": row["id"],
+                "domain": domain,
+                "years": years,
+                "phone": contact.get("phone") or row["phone"],
+                "location": place_label(place) or row["location"],
+                "country": country,
+                "state_code": state_code,
+                "city_code": city_code,
+                "experience": json.dumps(experience),
+                "education": json.dumps(reshaped.get("education") or []),
+                "profile": json.dumps(reshaped),
+            },
+        )

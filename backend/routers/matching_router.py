@@ -6,12 +6,9 @@ FastAPI router for Phase 4: Core Matching Engine.
 Endpoints:
   POST /api/v1/match
     - Accepts { "jd_id": "...", "resume_id": "...", "min_similarity": 0.75 }
-    - Vector search retrieves the closest resume sections per requirement
-    - Groq scores each requirement and each green flag from 1 to 5
-    - The final score averages the requirements, then averages that with the
-      green flags when the job has any
-    - The match percentage is that 1-5 score divided by 5
-    - A candidate passes at or above min_similarity (default 75%)
+    - Ranking filters by years, then domain, then orders by vector closeness
+    - Scoring one resume is a separate call. Groq scores each requirement
+      and each green flag from 1 to 5
   GET /api/v1/match/{jd_id}/{resume_id}
     - Convenience GET endpoint for candidate match calculation
 """
@@ -44,9 +41,8 @@ router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
     status_code=status.HTTP_200_OK,
     summary="Calculate candidate match against Job Description",
     description=(
-        "Retrieves the closest resume sections for each requirement, then scores "
-        "each requirement and green flag from 1 to 5. The match percentage is "
-        "that average divided by 5. min_similarity is the pass bar (default 0.75)."
+        "Scores one resume against one job. Vector search supplies the sections, "
+        "then each requirement and green flag is scored from 1 to 5."
     ),
 )
 async def match_candidate(

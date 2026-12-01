@@ -14,11 +14,14 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import CandidateProfile, Resume
+from services.candidate_filters import canonical_domain, years_from_experience
+from services.geo_phone import nest_location, place_label
 from services.llm_parser import build_validated_profile, make_candidate_key, normalize_resume_data
+from services.places import remember_place
 
 
 def _optional_list(items: list) -> Optional[list]:
@@ -36,12 +39,21 @@ async def upsert_candidate_profile(
     profile_json = build_validated_profile(normalized)
     candidate_key = make_candidate_key(profile_json)
     contact = profile_json.get("contact") or {}
+    place = nest_location(contact.get("location"))
+    ids = await remember_place(db, place)
+    domain = canonical_domain(profile_json.get("domain") or normalized.get("domain"))
+    years = years_from_experience(profile_json.get("experience") or [])
+    resume.domain = domain
+    resume.years_experience = years
 
     await db.execute(
         update(CandidateProfile)
         .where(
-            CandidateProfile.candidate_key == candidate_key,
             CandidateProfile.is_current.is_(True),
+            or_(
+                CandidateProfile.candidate_key == candidate_key,
+                CandidateProfile.resume_id == resume.id,
+            ),
         )
         .values(
             is_current=False,
@@ -56,7 +68,12 @@ async def upsert_candidate_profile(
         full_name=profile_json["name"],
         email=contact.get("email") or None,
         phone=contact.get("phone") or None,
-        location=contact.get("location") or None,
+        location=place_label(place) or None,
+        country_code=ids["country_code"],
+        state_code=ids["state_code"],
+        city_code=ids["city_code"],
+        domain=domain,
+        years_experience=years,
         status=status,
         is_current=True,
         professional_summary=profile_json.get("professional_summary") or "",

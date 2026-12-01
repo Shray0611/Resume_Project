@@ -18,11 +18,20 @@ export function maskPII(data) {
     }
   }
   if (contact.phone) {
-    const digits = String(contact.phone).replace(/\D/g, '');
-    if (digits.length > 4) {
-      contact.phone = `${'*'.repeat(Math.min(digits.length - 4, 6))}${digits.slice(-4)}`;
-    } else if (digits) {
-      contact.phone = '***-***-****';
+    const text = String(contact.phone).trim();
+    const coded = text.match(/^(\+\d+)\s*(.*)$/);
+    if (coded) {
+      const national = coded[2].replace(/\D/g, '');
+      const tail = national.slice(-4);
+      const hidden = '*'.repeat(Math.max(national.length - 4, 0));
+      contact.phone = `${coded[1]} ${hidden}${tail}`.trim();
+    } else {
+      const digits = text.replace(/\D/g, '');
+      if (digits.length > 4) {
+        contact.phone = `${'*'.repeat(Math.min(digits.length - 4, 6))}${digits.slice(-4)}`;
+      } else if (digits) {
+        contact.phone = '***-***-****';
+      }
     }
   }
   maskedData.contact = contact;
@@ -76,6 +85,8 @@ export function profileToViewerData(profileOrParsed, fallback) {
     education: src.education || nested.education || extra.education || [],
     skills: src.skills || nested.skills || extra.skills || [],
     experience: src.experience || nested.experience || extra.experience || [],
+    years_experience: src.years_experience ?? primary.years_experience ?? extra.years_experience ?? null,
+    domain: src.domain || primary.domain || extra.domain || '',
     projects: firstNonEmptyList(src.projects, nested.projects, extra.projects, extraNested.projects),
     certifications: firstNonEmptyList(
       primary.certifications,

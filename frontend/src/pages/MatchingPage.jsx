@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { listJobs, listResumes, matchPair, rankCandidates, rankJobs } from '../api/client';
+import { yearsLabel } from '../utils/formatProfile';
+
+const SCORE_BAR = 75;
 
 function ScoreBar({ value, bar = 75 }) {
   const pct = Math.max(0, Math.min(100, Number(value) || 0));
@@ -15,7 +18,7 @@ function ScoreBar({ value, bar = 75 }) {
       <div
         className="absolute top-0 h-4 w-0.5 bg-slate-900"
         style={{ left: `${mark}%` }}
-        title={`Pass bar ${mark}%`}
+        title={`Similarity bar ${mark}%`}
       />
     </div>
   );
@@ -27,7 +30,6 @@ function clearsBar(score, bar) {
 
 function outOfFive(row) {
   if (row?.final_score != null) return Number(row.final_score).toFixed(1);
-  if (row?.llm_score != null) return Number(row.llm_score).toFixed(0);
   return null;
 }
 
@@ -37,12 +39,12 @@ export default function MatchingPage() {
   const [jdId, setJdId] = useState('');
   const [resumeId, setResumeId] = useState('');
   const [loading, setLoading] = useState(false);
+  const [scoringId, setScoringId] = useState('');
   const [error, setError] = useState('');
   const [rankings, setRankings] = useState(null);
   const [jobRankings, setJobRankings] = useState(null);
-  const [pairResult, setPairResult] = useState(null);
-  const [expanded, setExpanded] = useState(null);
-  const [minSimilarity, setMinSimilarity] = useState(75);
+  const [scores, setScores] = useState({});
+  const [similarityBar, setSimilarityBar] = useState(50);
 
   useEffect(() => {
     Promise.all([listJobs(), listResumes()])
@@ -59,28 +61,10 @@ export default function MatchingPage() {
     if (!jdId) return;
     setLoading(true);
     setError('');
-    setPairResult(null);
     setJobRankings(null);
+    setScores({});
     try {
-      const result = await rankCandidates(jdId, minSimilarity / 100);
-      setRankings(result);
-      setExpanded(result.rankings?.[0]?.resume_id || null);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const runPair = async () => {
-    if (!jdId || !resumeId) return;
-    setLoading(true);
-    setError('');
-    try {
-      const result = await matchPair(jdId, resumeId, minSimilarity / 100);
-      setPairResult(result);
-      setRankings(null);
-      setJobRankings(null);
+      setRankings(await rankCandidates(jdId));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -92,16 +76,28 @@ export default function MatchingPage() {
     if (!resumeId) return;
     setLoading(true);
     setError('');
-    setPairResult(null);
     setRankings(null);
+    setScores({});
     try {
-      const result = await rankJobs(resumeId, minSimilarity / 100);
-      setJobRankings(result);
-      setExpanded(result.rankings?.[0]?.jd_id || null);
+      setJobRankings(await rankJobs(resumeId));
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const scoreResume = async (targetResumeId, targetJdId) => {
+    const key = `${targetJdId}:${targetResumeId}`;
+    setScoringId(key);
+    setError('');
+    try {
+      const result = await matchPair(targetJdId, targetResumeId, SCORE_BAR / 100);
+      setScores((current) => ({ ...current, [key]: result }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setScoringId('');
     }
   };
 
@@ -117,10 +113,9 @@ export default function MatchingPage() {
       )}
       {(result.matches || []).map((match) => {
         const effective = (match.similarity_score || 0) * 100;
-        const raw = match.raw_similarity != null ? match.raw_similarity * 100 : null;
-        const cleared = clearsBar(effective, minSimilarity);
+        const cleared = clearsBar(effective, SCORE_BAR);
         const quotes = match.cited_chunks?.length ? match.cited_chunks : (
-          match.best_chunk_text ? [{ section: match.best_chunk_type, text: match.best_chunk_text, matched_evidence: '' }] : []
+          match.best_chunk_text ? [{ section: match.best_chunk_type, text: match.best_chunk_text }] : []
         );
         return (
           <div
@@ -130,23 +125,15 @@ export default function MatchingPage() {
             <div className="flex justify-between gap-3 text-sm">
               <p className="font-medium text-slate-800">{match.requirement_text}</p>
               <span className={`shrink-0 font-semibold ${cleared ? 'text-indigo-600' : 'text-amber-700'}`}>
-                {match.llm_score != null ? `${match.llm_score} / 5` : `${effective.toFixed(1)}%`}
+                {match.llm_score != null ? `${match.llm_score} / 5` : `${effective.toFixed(0)}%`}
               </span>
             </div>
-            <ScoreBar value={effective} bar={minSimilarity} />
             <p className={`text-xs mt-1 ${cleared ? 'text-emerald-700' : 'text-amber-800'}`}>
-              {cleared ? `Clears the ${minSimilarity}% bar.` : `Under the ${minSimilarity}% bar.`}
-              {match.explanation ? ` ${match.explanation}` : ''}
+              {match.explanation || match.evidence}
             </p>
-            {raw != null && (
-              <p className="text-xs text-slate-400 mt-1">
-                Vector search placed the closest section at {raw.toFixed(1)}% closeness. The 1–5 score is the match.
-              </p>
-            )}
             {quotes.map((chunk, index) => (
               <p key={`${match.requirement_id}-${index}`} className="text-xs text-slate-500 mt-2">
                 {chunk.section || 'section'}: {chunk.text}
-                {chunk.matched_evidence ? ` — ${chunk.matched_evidence}` : ''}
               </p>
             ))}
           </div>
@@ -162,11 +149,6 @@ export default function MatchingPage() {
                 <span className="shrink-0 font-semibold text-indigo-600">{flag.llm_score} / 5</span>
               </div>
               {flag.explanation && <p className="text-xs text-slate-500 mt-1">{flag.explanation}</p>}
-              {(flag.cited_chunks || []).map((chunk, index) => (
-                <p key={`${flag.green_flag_id}-${index}`} className="text-xs text-slate-500 mt-2">
-                  {chunk.section || 'section'}: {chunk.text}
-                </p>
-              ))}
             </div>
           ))}
         </div>
@@ -174,8 +156,15 @@ export default function MatchingPage() {
     </div>
   );
 
+  const visibleRankings = (rankings?.rankings || []).filter((row) =>
+    clearsBar(row.similarity_percentage, similarityBar)
+  );
+  const visibleJobs = (jobRankings?.rankings || []).filter((row) =>
+    clearsBar(row.similarity_percentage, similarityBar)
+  );
+
   const shiftBar = (delta) => {
-    setMinSimilarity((current) => Math.min(95, Math.max(50, current + delta)));
+    setSimilarityBar((current) => Math.min(100, Math.max(0, current + delta)));
   };
 
   return (
@@ -183,7 +172,7 @@ export default function MatchingPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-800">Matching engine</h1>
         <p className="text-slate-500 mt-1">
-          Rank candidates for one job, or rank every saved job for one candidate. Vector search finds the closest resume sections, then each requirement and green flag is scored from 1 to 5. A 5 is 100% on the bar. The pass bar starts at 75%.
+          Years come first, then domain. Technical stays separate. Sales and Marketing stay together. The remaining resumes are ordered by vector closeness. Score runs the 1-to-5 judge on that resume only.
         </p>
       </div>
 
@@ -216,7 +205,10 @@ export default function MatchingPage() {
               {resumes.length === 0 && <option value="">No resumes saved</option>}
               {resumes.map((resume) => (
                 <option key={resume.id} value={resume.id}>
-                  {resume.name}
+                  {resume.name}{(() => {
+                    const years = resume.years_experience ?? resume.profile?.years_experience;
+                    return years != null ? ` · ${years} years` : '';
+                  })()}
                 </option>
               ))}
             </select>
@@ -224,14 +216,14 @@ export default function MatchingPage() {
         </div>
         <div className="text-sm text-slate-600">
           <span className="flex justify-between">
-            <span>Pass bar</span>
-            <span className="font-medium text-slate-800">{minSimilarity}%</span>
+            <span>Similarity bar</span>
+            <span className="font-medium text-slate-800">{similarityBar}%</span>
           </span>
           <div className="mt-2 flex items-center gap-3">
             <button
               type="button"
               onClick={() => shiftBar(-5)}
-              disabled={minSimilarity <= 50}
+              disabled={similarityBar <= 0}
               className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 text-lg leading-none hover:border-indigo-300 disabled:opacity-40"
               aria-label="Lower similarity bar"
             >
@@ -239,18 +231,18 @@ export default function MatchingPage() {
             </button>
             <input
               type="range"
-              min="50"
-              max="95"
+              min="0"
+              max="100"
               step="5"
-              value={minSimilarity}
-              onChange={(e) => setMinSimilarity(Number(e.target.value))}
+              value={similarityBar}
+              onChange={(e) => setSimilarityBar(Number(e.target.value))}
               className="h-2 w-full cursor-pointer accent-indigo-600"
               aria-label="Similarity bar"
             />
             <button
               type="button"
               onClick={() => shiftBar(5)}
-              disabled={minSimilarity >= 95}
+              disabled={similarityBar >= 100}
               className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 text-lg leading-none hover:border-indigo-300 disabled:opacity-40"
               aria-label="Raise similarity bar"
             >
@@ -258,7 +250,7 @@ export default function MatchingPage() {
             </button>
           </div>
           <span className="mt-1 block text-xs text-slate-400">
-            The black line is this bar. A score of 4 out of 5 is 80%. Drag the bar, or use − and +. The scores stay the same. Who passes changes right away.
+            The line is vector closeness. Resumes under it stay hidden. Moving it does not call the scorer.
           </span>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -267,21 +259,14 @@ export default function MatchingPage() {
             disabled={loading || !jdId}
             className="px-5 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 disabled:opacity-50"
           >
-            {loading ? 'Matching…' : 'Rank all candidates'}
+            {loading ? 'Searching…' : 'Find similar resumes'}
           </button>
           <button
             onClick={runJobs}
             disabled={loading || !resumeId}
             className="px-5 py-2.5 bg-white border border-slate-200 rounded-xl font-medium hover:border-indigo-300 disabled:opacity-50"
           >
-            {loading ? 'Matching…' : 'Find best jobs'}
-          </button>
-          <button
-            onClick={runPair}
-            disabled={loading || !jdId || !resumeId}
-            className="px-5 py-2.5 bg-white border border-slate-200 rounded-xl font-medium hover:border-indigo-300 disabled:opacity-50"
-          >
-            Match selected pair
+            {loading ? 'Searching…' : 'Find similar jobs'}
           </button>
         </div>
       </div>
@@ -293,45 +278,77 @@ export default function MatchingPage() {
               {rankings.job_title} at {rankings.company}
             </h2>
             <p className="text-sm text-slate-500">
-              {rankings.candidates_evaluated} candidates · {(rankings.rankings || []).filter((row) => clearsBar(row.match_percentage, minSimilarity)).length} passed (≥ {minSimilarity}%)
+              {rankings.domain || 'Domain not set'}
+              {yearsLabel(rankings.min_years, rankings.max_years) ? ` · ${yearsLabel(rankings.min_years, rankings.max_years)}` : ''}
+              {' · '}
+              {visibleRankings.length} shown of {rankings.kept_count} after the filters
             </p>
           </div>
           <div className="divide-y divide-slate-100">
-            {(rankings.rankings || []).map((row) => (
-              <div key={row.resume_id} className="p-5">
-                <button
-                  className="w-full text-left"
-                  onClick={() => setExpanded(expanded === row.resume_id ? null : row.resume_id)}
-                >
+            {visibleRankings.map((row) => {
+              const key = `${rankings.jd_id}:${row.resume_id}`;
+              const scored = scores[key];
+              return (
+                <div key={row.resume_id} className="p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="font-medium text-slate-800">
                         #{row.rank} {row.candidate_name}
                       </p>
                       <p className="text-xs text-slate-500">
-                        {(row.matches || []).filter((match) => clearsBar((match.similarity_score || 0) * 100, minSimilarity)).length}/{row.total_requirements} requirements cleared the bar
+                        {row.domain || 'Domain not set'}
+                        {row.years_experience != null ? ` · ${row.years_experience} years` : ' · years not found'}
                       </p>
                     </div>
-                    <div className="text-right">
-                      <p className="text-lg font-semibold text-slate-800">{outOfFive(row) ? `${outOfFive(row)} / 5` : `${row.match_percentage}%`}</p>
-                      <p className="text-xs text-slate-400">{row.match_percentage}%</p>
-                      <span
-                        className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
-                          clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
-                        }`}
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <p className="text-lg font-semibold text-slate-800">{row.similarity_percentage}%</p>
+                        <p className="text-[10px] uppercase tracking-wide text-slate-400">closeness</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => scoreResume(row.resume_id, rankings.jd_id)}
+                        disabled={scoringId === key}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
                       >
-                        {clearsBar(row.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'}
-                      </span>
+                        {scoringId === key ? 'Scoring…' : scored ? 'Score again' : 'Score'}
+                      </button>
                     </div>
                   </div>
                   <div className="mt-3">
-                    <ScoreBar value={row.match_percentage} bar={minSimilarity} />
+                    <ScoreBar value={row.similarity_percentage} bar={similarityBar} />
                   </div>
-                </button>
-                {expanded === row.resume_id && renderBreakdown(row)}
-              </div>
-            ))}
+                  {scored && (
+                    <div className="mt-4 rounded-xl bg-slate-50 p-4">
+                      <div className="flex justify-between gap-3">
+                        <p className="text-sm font-medium text-slate-700">1-to-5 score</p>
+                        <p className="text-lg font-semibold text-slate-800">
+                          {outOfFive(scored)} / 5
+                          <span className="ml-2 text-xs font-normal text-slate-400">{scored.match_percentage}%</span>
+                        </p>
+                      </div>
+                      {renderBreakdown(scored)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {visibleRankings.length === 0 && (
+              <p className="p-5 text-sm text-slate-500">No resume is at or above {similarityBar}% closeness.</p>
+            )}
           </div>
+          {(rankings.filtered_out || []).length > 0 && (
+            <div className="border-t border-slate-100 px-5 py-4">
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Filtered out</p>
+              <ul className="mt-2 space-y-1 text-sm text-slate-500">
+                {rankings.filtered_out.map((row) => (
+                  <li key={row.resume_id}>
+                    {row.candidate_name}: {row.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
@@ -340,69 +357,61 @@ export default function MatchingPage() {
           <div className="px-5 py-4 border-b border-slate-100">
             <h2 className="font-semibold text-slate-800">{jobRankings.candidate_name}</h2>
             <p className="text-sm text-slate-500">
-              {jobRankings.jobs_evaluated} jobs · {(jobRankings.rankings || []).filter((row) => clearsBar(row.match_percentage, minSimilarity)).length} passed (≥ {minSimilarity}%)
+              {jobRankings.domain || 'Domain not set'}
+              {jobRankings.years_experience != null ? ` · ${jobRankings.years_experience} years` : ''}
+              {' · '}
+              {visibleJobs.length} shown of {jobRankings.kept_count} after the filters
             </p>
           </div>
           <div className="divide-y divide-slate-100">
-            {(jobRankings.rankings || []).map((row) => (
-              <div key={row.jd_id} className="p-5">
-                <button
-                  className="w-full text-left"
-                  onClick={() => setExpanded(expanded === row.jd_id ? null : row.jd_id)}
-                >
+            {visibleJobs.map((row) => {
+              const key = `${row.jd_id}:${jobRankings.resume_id}`;
+              const scored = scores[key];
+              return (
+                <div key={row.jd_id} className="p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="font-medium text-slate-800">
-                        #{row.rank} {row.job_title}
-                      </p>
+                      <p className="font-medium text-slate-800">#{row.rank} {row.job_title}</p>
                       <p className="text-xs text-slate-500">
-                        {row.company} · {(row.matches || []).filter((match) => clearsBar((match.similarity_score || 0) * 100, minSimilarity)).length}/{row.total_requirements} requirements cleared the bar
+                        {row.company} · {row.domain || 'Domain not set'}
+                        {yearsLabel(row.min_years, row.max_years) ? ` · ${yearsLabel(row.min_years, row.max_years)}` : ''}
                       </p>
                     </div>
-                    <div className="text-right">
-                      <p className="text-lg font-semibold text-slate-800">{outOfFive(row) ? `${outOfFive(row)} / 5` : `${row.match_percentage}%`}</p>
-                      <p className="text-xs text-slate-400">{row.match_percentage}%</p>
-                      <span
-                        className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full ${
-                          clearsBar(row.match_percentage, minSimilarity) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
-                        }`}
+                    <div className="flex items-center gap-3">
+                      <p className="text-lg font-semibold text-slate-800">{row.similarity_percentage}%</p>
+                      <button
+                        type="button"
+                        onClick={() => scoreResume(jobRankings.resume_id, row.jd_id)}
+                        disabled={scoringId === key}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
                       >
-                        {clearsBar(row.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'}
-                      </span>
+                        {scoringId === key ? 'Scoring…' : scored ? 'Score again' : 'Score'}
+                      </button>
                     </div>
                   </div>
                   <div className="mt-3">
-                    <ScoreBar value={row.match_percentage} bar={minSimilarity} />
+                    <ScoreBar value={row.similarity_percentage} bar={similarityBar} />
                   </div>
-                </button>
-                {expanded === row.jd_id && renderBreakdown(row)}
-              </div>
-            ))}
+                  {scored && (
+                    <div className="mt-4 rounded-xl bg-slate-50 p-4">
+                      <p className="text-lg font-semibold text-slate-800">{outOfFive(scored)} / 5</p>
+                      {renderBreakdown(scored)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        </div>
-      )}
-
-      {pairResult && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="flex flex-wrap justify-between gap-3">
-            <div>
-              <h2 className="font-semibold text-slate-800">{pairResult.candidate_name}</h2>
-              <p className="text-sm text-slate-500">
-                vs {pairResult.job_title} at {pairResult.company}
-              </p>
+          {(jobRankings.filtered_out || []).length > 0 && (
+            <div className="border-t border-slate-100 px-5 py-4">
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Filtered out</p>
+              <ul className="mt-2 space-y-1 text-sm text-slate-500">
+                {jobRankings.filtered_out.map((row) => (
+                  <li key={row.jd_id}>{row.job_title}: {row.reason}</li>
+                ))}
+              </ul>
             </div>
-            <div className="text-right">
-              <p className="text-2xl font-bold">{outOfFive(pairResult) ? `${outOfFive(pairResult)} / 5` : `${pairResult.match_percentage}%`}</p>
-              <p className="text-xs text-slate-400">{pairResult.match_percentage}%</p>
-              <p className={`text-xs font-medium ${clearsBar(pairResult.match_percentage, minSimilarity) ? 'text-emerald-700' : 'text-amber-700'}`}>
-                {clearsBar(pairResult.match_percentage, minSimilarity) ? 'Pass' : 'Below bar'} at {minSimilarity}%
-              </p>
-            </div>
-          </div>
-          <div className="mt-3">
-            <ScoreBar value={pairResult.match_percentage} bar={minSimilarity} />
-          </div>
-          {renderBreakdown(pairResult)}
+          )}
         </div>
       )}
     </div>

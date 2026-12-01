@@ -33,7 +33,14 @@ const MaskedField = ({ label, value, isMasked = true }) => {
     }
     
     if (displayValue.match(/\d/)) {
-      // Phone masking
+      const coded = String(displayValue).trim().match(/^(\+\d+)\s*(.*)$/);
+      if (coded) {
+        if (coded[2].includes('*')) return `${coded[1]} ${coded[2]}`.trim();
+        const national = coded[2].replace(/\D/g, '');
+        const tail = national.slice(-4);
+        const hidden = '*'.repeat(Math.max(national.length - 4, 0));
+        return `${coded[1]} ${hidden}${tail}`.trim();
+      }
       const digits = displayValue.replace(/\D/g, '');
       if (digits.length <= 4) return '***-***-****';
       const last4 = digits.slice(-4);

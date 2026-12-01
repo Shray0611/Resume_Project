@@ -26,6 +26,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -37,10 +38,40 @@ class Base(DeclarativeBase):
     pass
 
 
+class Country(Base):
+    """Two-letter country code is the key. The dial code only builds the phone string."""
+
+    __tablename__ = "countries"
+
+    code = Column(String(2), primary_key=True)
+    name = Column(String(80), nullable=False, unique=True)
+    dial_code = Column(String(8), nullable=False, default="")
+
+
+class State(Base):
+    __tablename__ = "states"
+    __table_args__ = (
+        UniqueConstraint("country_code", "name", name="uq_states_country_code_name"),
+    )
+
+    code = Column(String(16), primary_key=True)
+    country_code = Column(String(2), ForeignKey("countries.code"), nullable=False)
+    name = Column(String(120), nullable=False)
+
+
+class City(Base):
+    __tablename__ = "cities"
+
+    code = Column(String(32), primary_key=True)
+    state_code = Column(String(16), ForeignKey("states.code"), nullable=True)
+    country_code = Column(String(2), ForeignKey("countries.code"), nullable=False)
+    name = Column(String(120), nullable=False)
+
+
 # ── 1. Job Descriptions ─────────────────────────────────────
 class JD(Base):
     """
-    Stores all 27+ company and position scalar fields, HTML metadata,
+    Stores company and position fields, domain, the years floor,
     and the suggested_flags (green/red) JSONB payload.
     Holds NO vector columns.
     """
@@ -64,9 +95,14 @@ class JD(Base):
     equity_min = Column(Float, nullable=True)
     equity_max = Column(Float, nullable=True)
     job_category = Column(String(150), nullable=True)
+    domain = Column(String(50), nullable=True)
     employment_type = Column(String(100), nullable=True)
     yoe = Column(String(100), nullable=True)
     min_experience = Column(Integer, nullable=True)
+    max_experience = Column(Integer, nullable=True)
+    country_code = Column(String(2), ForeignKey("countries.code", ondelete="SET NULL"), nullable=True)
+    state_code = Column(String(16), ForeignKey("states.code", ondelete="SET NULL"), nullable=True)
+    city_code = Column(String(32), ForeignKey("cities.code", ondelete="SET NULL"), nullable=True)
     positions = Column(Integer, default=1, nullable=False)
     h1b_sponsorship = Column(Boolean, default=False, nullable=False)
     visa_sponsored = Column(Boolean, default=False, nullable=False)
@@ -74,9 +110,6 @@ class JD(Base):
     responsibilities = Column(Text, nullable=True)
     requirements = Column(Text, nullable=True)
     benefits = Column(Text, nullable=True)
-    responsibilities_html = Column(Text, nullable=True)
-    requirements_html = Column(Text, nullable=True)
-    benefits_html = Column(Text, nullable=True)
     suggested_flags = Column(
         JSONB,
         default=lambda: {"green": [], "red": []},
@@ -110,25 +143,26 @@ class JD(Base):
             "companyLogoUrl": self.company_logo_url,
             "status": self.status,
             "workLocation": self.work_location,
-            "location": self.location,
+            "location": _stored_place(self.raw_payload, self.location),
             "salaryMin": self.salary_min,
             "salaryMax": self.salary_max,
             "currency": self.currency,
             "equityMin": self.equity_min,
             "equityMax": self.equity_max,
             "jobCategory": self.job_category,
-            "domain": (self.raw_payload or {}).get("domain") if isinstance(self.raw_payload, dict) else None,
+            "domain": self.domain or (
+                (self.raw_payload or {}).get("domain") if isinstance(self.raw_payload, dict) else None
+            ),
             "employmentType": self.employment_type,
             "yoe": self.yoe,
+            "minExperience": self.min_experience,
+            "maxExperience": self.max_experience,
             "positions": self.positions,
             "h1bSponsorship": self.h1b_sponsorship,
             "interviewStages": self.interview_stages,
             "responsibilities": self.responsibilities,
             "requirements": self.requirements,
             "benefits": self.benefits,
-            "responsibilitiesHtml": self.responsibilities_html,
-            "requirementsHtml": self.requirements_html,
-            "benefitsHtml": self.benefits_html,
             "suggested_flags": self.suggested_flags or {"green": [], "red": []},
             "embeddable_requirements": [r.text for r in (self.requirements_rel or [])],
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -178,6 +212,8 @@ class Resume(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(300), nullable=False)
+    domain = Column(String(50), nullable=True)
+    years_experience = Column(Integer, nullable=True)
     raw_parsed = Column(JSONB, nullable=True)
     created_at = Column(
         DateTime(timezone=True),
@@ -203,6 +239,8 @@ class Resume(Base):
         data: Dict[str, Any] = {
             "id": str(self.id),
             "name": self.name,
+            "domain": self.domain,
+            "years_experience": self.years_experience,
             "raw_parsed": self.raw_parsed,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "profile": current_profile.to_dict() if current_profile else None,
@@ -279,6 +317,11 @@ class CandidateProfile(Base):
     email = Column(String(300), nullable=True)
     phone = Column(String(100), nullable=True)
     location = Column(String(300), nullable=True)
+    country_code = Column(String(2), ForeignKey("countries.code", ondelete="SET NULL"), nullable=True)
+    state_code = Column(String(16), ForeignKey("states.code", ondelete="SET NULL"), nullable=True)
+    city_code = Column(String(32), ForeignKey("cities.code", ondelete="SET NULL"), nullable=True)
+    domain = Column(String(50), nullable=True)
+    years_experience = Column(Integer, nullable=True)
     status = Column(String(50), nullable=False, default="approved")
     is_current = Column(Boolean, nullable=False, default=True)
     professional_summary = Column(Text, nullable=True)
@@ -311,7 +354,9 @@ class CandidateProfile(Base):
             "full_name": self.full_name,
             "email": self.email,
             "phone": self.phone,
-            "location": self.location,
+            "location": _profile_place(self),
+            "domain": self.domain,
+            "years_experience": self.years_experience,
             "status": self.status,
             "is_current": self.is_current,
             "professional_summary": self.professional_summary or "",
@@ -328,3 +373,27 @@ class CandidateProfile(Base):
 
     def __repr__(self) -> str:
         return f"<CandidateProfile {self.full_name!r} current={self.is_current}>"
+
+
+def _stored_place(payload: Any, fallback: Any) -> Dict[str, Any]:
+    from services.geo_phone import nest_location
+
+    body = payload if isinstance(payload, dict) else {}
+    place = body.get("place")
+    if isinstance(place, dict):
+        return nest_location(place)
+    location = body.get("location")
+    if isinstance(location, dict):
+        return nest_location(location)
+    return nest_location(fallback or location)
+
+
+def _profile_place(profile: "CandidateProfile") -> Dict[str, Any]:
+    from services.geo_phone import nest_location
+
+    body = profile.profile_json if isinstance(profile.profile_json, dict) else {}
+    contact = body.get("contact") if isinstance(body.get("contact"), dict) else {}
+    location = contact.get("location")
+    if isinstance(location, dict):
+        return nest_location(location)
+    return nest_location(profile.location)

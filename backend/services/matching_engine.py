@@ -28,6 +28,14 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import CandidateProfile, JD, JDRequirement, Resume
+from services.candidate_filters import (
+    canonical_domain,
+    domains_match,
+    experience_bounds,
+    infer_domain,
+    years_from_experience,
+    years_rejection,
+)
 from services.llm_match import (
     EVIDENCE_PACKET_LIMIT,
     EVIDENCE_PER_REQUIREMENT,
@@ -287,41 +295,145 @@ async def calculate_match(
     }
 
 
+def _current_profile(resume: Resume) -> CandidateProfile | None:
+    profiles = list(resume.profiles or [])
+    for profile in profiles:
+        if profile.is_current:
+            return profile
+    return profiles[0] if profiles else None
+
+
+def _resume_facts(resume: Resume) -> Dict[str, Any]:
+    profile = _current_profile(resume)
+    parsed = resume.raw_parsed if isinstance(resume.raw_parsed, dict) else {}
+    profile_json = profile.profile_json if profile and isinstance(profile.profile_json, dict) else {}
+    experience = None
+    if profile and isinstance(profile.experience, list) and profile.experience:
+        experience = profile.experience
+    elif isinstance(parsed.get("experience"), list):
+        experience = parsed.get("experience")
+    domain = canonical_domain(
+        (profile.domain if profile else None)
+        or resume.domain
+        or profile_json.get("domain")
+        or parsed.get("domain")
+    )
+    if domain is None:
+        skills = profile.skills if profile and isinstance(profile.skills, list) else parsed.get("skills") or []
+        roles = " ".join(str((job or {}).get("role") or "") for job in (experience or []) if isinstance(job, dict))
+        domain = infer_domain(f"{roles} {' '.join(str(skill) for skill in skills)}")
+    years = None
+    if profile and profile.years_experience is not None:
+        years = int(profile.years_experience)
+    elif resume.years_experience is not None:
+        years = int(resume.years_experience)
+    else:
+        years = years_from_experience(experience)
+    return {
+        "resume_id": str(resume.id),
+        "candidate_name": (profile.full_name if profile else None) or resume.name,
+        "candidate_email": profile.email if profile else None,
+        "domain": domain,
+        "years_experience": years,
+    }
+
+
+def _job_facts(jd: JD) -> Dict[str, Any]:
+    payload = jd.raw_payload if isinstance(jd.raw_payload, dict) else {}
+    domain = canonical_domain(jd.domain or payload.get("domain"))
+    if domain is None:
+        requirement_text = " ".join(item.text or "" for item in (jd.requirements_rel or []))
+        domain = infer_domain(f"{jd.title or ''} {jd.job_category or ''} {requirement_text}")
+    floor = jd.min_experience
+    ceiling = jd.max_experience
+    low, high = experience_bounds(jd.yoe)
+    if floor is None:
+        floor = low
+    if ceiling is None:
+        ceiling = high
+    return {"domain": domain, "min_years": floor, "max_years": ceiling}
+
+
+async def _similarity_by_resume(db: AsyncSession, jd_id: UUID | str) -> Dict[str, float]:
+    """Average, across requirements, of each resume's closest section."""
+    query = text(
+        """
+        SELECT resume_id::text AS resume_id,
+               AVG(best_similarity) AS similarity
+        FROM (
+            SELECT rc.resume_id,
+                   MAX(1 - (rc.embedding <=> jr.embedding)) AS best_similarity
+            FROM jd_requirements jr
+            JOIN resume_chunks rc ON rc.embedding IS NOT NULL
+            WHERE jr.jd_id = :jd_id AND jr.embedding IS NOT NULL
+            GROUP BY rc.resume_id, jr.id
+        ) per_requirement
+        GROUP BY resume_id
+        """
+    )
+    result = await db.execute(query, {"jd_id": str(jd_id)})
+    scores: Dict[str, float] = {}
+    for row in result.mappings():
+        scores[str(row["resume_id"])] = round(float(row["similarity"]) * 100.0, 1)
+    return scores
+
+
 async def rank_candidates_for_jd(
     jd_id: UUID | str,
     db: AsyncSession,
     min_similarity: float | None = None,
 ) -> Dict[str, Any]:
-    """Score every saved resume against one Job Description."""
-    bar = clamp_min_similarity(min_similarity)
+    """
+    Years, then domain, then vector closeness.
+
+    This does not call the scorer. min_similarity is ignored here; the
+    similarity bar is applied by the caller when it displays the list.
+    """
+    del min_similarity
     jd_res = await db.execute(select(JD).where(JD.id == jd_id))
     jd = jd_res.scalar_one_or_none()
     if not jd:
         raise ValueError(f"Job Description with id '{jd_id}' not found.")
 
+    facts = _job_facts(jd)
     resumes = (await db.execute(select(Resume).order_by(Resume.created_at.desc()))).scalars().all()
-    rankings: List[Dict[str, Any]] = []
+    closeness = await _similarity_by_resume(db, jd.id)
+    kept: List[Dict[str, Any]] = []
+    filtered_out: List[Dict[str, Any]] = []
     for resume in resumes:
-        result = await calculate_match(
-            jd_id=jd.id,
-            resume_id=resume.id,
-            db=db,
-            min_similarity=bar,
-        )
-        rankings.append(result)
+        row = _resume_facts(resume)
+        years = row["years_experience"]
+        reason = years_rejection(years, facts["min_years"], facts["max_years"])
+        if reason:
+            filtered_out.append({**row, "reason": reason})
+            continue
+        if not domains_match(facts["domain"], row["domain"]):
+            filtered_out.append({
+                **row,
+                "reason": f"{row['domain']} does not match {facts['domain']}.",
+            })
+            continue
+        if row["resume_id"] not in closeness:
+            filtered_out.append({**row, "reason": "No embedded resume sections."})
+            continue
+        kept.append({**row, "similarity_percentage": closeness[row["resume_id"]]})
 
-    rankings.sort(key=lambda row: row.get("match_percentage", 0.0), reverse=True)
-    for idx, row in enumerate(rankings, start=1):
-        row["rank"] = idx
+    kept.sort(key=lambda item: item["similarity_percentage"], reverse=True)
+    for index, row in enumerate(kept, start=1):
+        row["rank"] = index
 
     return {
         "jd_id": str(jd.id),
         "job_title": jd.title,
         "company": jd.company,
-        "min_similarity": bar,
-        "candidates_evaluated": len(rankings),
-        "passed_count": sum(1 for row in rankings if row.get("passed")),
-        "rankings": rankings,
+        "domain": facts["domain"],
+        "min_years": facts["min_years"],
+        "max_years": facts["max_years"],
+        "candidates_evaluated": len(resumes),
+        "kept_count": len(kept),
+        "passed_count": len(kept),
+        "rankings": kept,
+        "filtered_out": filtered_out,
     }
 
 
@@ -330,41 +442,58 @@ async def rank_jds_for_candidate(
     db: AsyncSession,
     min_similarity: float | None = None,
 ) -> Dict[str, Any]:
-    """Score every saved Job Description against one candidate."""
-    bar = clamp_min_similarity(min_similarity)
+    """Years, then domain, then vector closeness. Does not call the scorer."""
+    del min_similarity
     resume_res = await db.execute(select(Resume).where(Resume.id == resume_id))
     resume = resume_res.scalar_one_or_none()
     if not resume:
         raise ValueError(f"Resume with id '{resume_id}' not found.")
 
-    profile_res = await db.execute(
-        select(CandidateProfile).where(
-            CandidateProfile.resume_id == resume_id,
-            CandidateProfile.is_current.is_(True),
-        )
-    )
-    profile = profile_res.scalar_one_or_none()
+    candidate = _resume_facts(resume)
     jds = (await db.execute(select(JD).order_by(JD.created_at.desc()))).scalars().all()
-    rankings: List[Dict[str, Any]] = []
+    kept: List[Dict[str, Any]] = []
+    filtered_out: List[Dict[str, Any]] = []
     for jd in jds:
-        result = await calculate_match(
-            jd_id=jd.id,
-            resume_id=resume.id,
-            db=db,
-            min_similarity=bar,
-        )
-        rankings.append(result)
+        facts = _job_facts(jd)
+        years = candidate["years_experience"]
+        label = {
+            "jd_id": str(jd.id),
+            "job_title": jd.title,
+            "company": jd.company,
+            "domain": facts["domain"],
+            "min_years": facts["min_years"],
+            "max_years": facts["max_years"],
+        }
+        reason = years_rejection(years, facts["min_years"], facts["max_years"])
+        if reason:
+            filtered_out.append({**label, "reason": reason})
+            continue
+        if not domains_match(facts["domain"], candidate["domain"]):
+            filtered_out.append({
+                **label,
+                "reason": f"{candidate['domain'] or 'Unknown domain'} does not match {facts['domain']}.",
+            })
+            continue
+        closeness = await _similarity_by_resume(db, jd.id)
+        similarity = closeness.get(str(resume.id))
+        if similarity is None:
+            filtered_out.append({**label, "reason": "No embedded resume sections."})
+            continue
+        kept.append({**label, "similarity_percentage": similarity})
 
-    rankings.sort(key=lambda row: row.get("match_percentage", 0.0), reverse=True)
-    for idx, row in enumerate(rankings, start=1):
-        row["rank"] = idx
+    kept.sort(key=lambda item: item["similarity_percentage"], reverse=True)
+    for index, row in enumerate(kept, start=1):
+        row["rank"] = index
 
     return {
         "resume_id": str(resume.id),
-        "candidate_name": profile.full_name if profile else resume.name,
-        "candidate_email": profile.email if profile else None,
-        "min_similarity": bar,
-        "jobs_evaluated": len(rankings),
-        "passed_count": sum(1 for row in rankings if row.get("passed")),
-        "rankings": rankings,
+        "candidate_name": candidate["candidate_name"],
+        "candidate_email": candidate["candidate_email"],
+        "domain": candidate["domain"],
+        "years_experience": candidate["years_experience"],
+        "jobs_evaluated": len(jds),
+        "kept_count": len(kept),
+        "passed_count": len(kept),
+        "rankings": kept,
+        "filtered_out": filtered_out,
     }

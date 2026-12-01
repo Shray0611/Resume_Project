@@ -6,7 +6,28 @@
 -- 1. Enable the pgvector extension
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- 2. Job Descriptions table (UI metadata, all 27+ company scalar fields, suggested_flags JSONB, NO vectors)
+-- 2. Countries, states, and cities. Keys are stable codes, not random ids.
+CREATE TABLE IF NOT EXISTS countries (
+    code VARCHAR(2) PRIMARY KEY,
+    name VARCHAR(80) NOT NULL UNIQUE,
+    dial_code VARCHAR(8) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS states (
+    code VARCHAR(16) PRIMARY KEY,
+    country_code VARCHAR(2) NOT NULL REFERENCES countries(code),
+    name VARCHAR(120) NOT NULL,
+    UNIQUE (country_code, name)
+);
+
+CREATE TABLE IF NOT EXISTS cities (
+    code VARCHAR(32) PRIMARY KEY,
+    state_code VARCHAR(16) REFERENCES states(code),
+    country_code VARCHAR(2) NOT NULL REFERENCES countries(code),
+    name VARCHAR(120) NOT NULL
+);
+
+-- 3. Job Descriptions table (UI metadata, all 27+ company scalar fields, suggested_flags JSONB, NO vectors)
 CREATE TABLE IF NOT EXISTS jds (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     title VARCHAR(300) NOT NULL,
@@ -25,9 +46,14 @@ CREATE TABLE IF NOT EXISTS jds (
     equity_min NUMERIC,
     equity_max NUMERIC,
     job_category VARCHAR(150),
+    domain VARCHAR(50),
     employment_type VARCHAR(100),
     yoe VARCHAR(100),
     min_experience INTEGER,
+    max_experience INTEGER,
+    country_code VARCHAR(2) REFERENCES countries(code) ON DELETE SET NULL,
+    state_code VARCHAR(16) REFERENCES states(code) ON DELETE SET NULL,
+    city_code VARCHAR(32) REFERENCES cities(code) ON DELETE SET NULL,
     positions INTEGER NOT NULL DEFAULT 1,
     h1b_sponsorship BOOLEAN NOT NULL DEFAULT FALSE,
     visa_sponsored BOOLEAN NOT NULL DEFAULT FALSE,
@@ -35,9 +61,6 @@ CREATE TABLE IF NOT EXISTS jds (
     responsibilities TEXT,
     requirements TEXT,
     benefits TEXT,
-    responsibilities_html TEXT,
-    requirements_html TEXT,
-    benefits_html TEXT,
     suggested_flags JSONB NOT NULL DEFAULT '{"green": [], "red": []}'::jsonb,
     raw_payload JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -58,6 +81,8 @@ CREATE TABLE IF NOT EXISTS jd_requirements (
 CREATE TABLE IF NOT EXISTS resumes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(300) NOT NULL,
+    domain VARCHAR(50),
+    years_experience INTEGER,
     raw_parsed JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -81,6 +106,11 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     email VARCHAR(300),
     phone VARCHAR(100),
     location VARCHAR(300),
+    country_code VARCHAR(2) REFERENCES countries(code) ON DELETE SET NULL,
+    state_code VARCHAR(16) REFERENCES states(code) ON DELETE SET NULL,
+    city_code VARCHAR(32) REFERENCES cities(code) ON DELETE SET NULL,
+    domain VARCHAR(50),
+    years_experience INTEGER,
     status VARCHAR(50) NOT NULL DEFAULT 'approved',
     is_current BOOLEAN NOT NULL DEFAULT TRUE,
     professional_summary TEXT,
@@ -95,7 +125,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 7. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
+-- 8. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
 CREATE INDEX IF NOT EXISTS ix_jd_requirements_embedding
     ON jd_requirements
     USING hnsw (embedding vector_cosine_ops);
