@@ -12,47 +12,108 @@ export function textToList(value) {
     .filter(Boolean);
 }
 
+function asStringList(value) {
+  if (Array.isArray(value)) return value.map((x) => String(x).trim()).filter(Boolean);
+  return textToList(value);
+}
+
+function sanitizeParsedTitle(title, company) {
+  const t = String(title || '').trim();
+  if (!t) return '';
+  if (/^company\s*:/i.test(t)) return '';
+  if (/contact\s*:/i.test(t) && t.length > 40) return '';
+  if (/\bclient\b.*\bcontact\b/i.test(t)) return '';
+  const c = String(company || '').trim();
+  if (c && t.toLowerCase() === c.toLowerCase()) return '';
+  if (c && t.toLowerCase().startsWith(`${c.toLowerCase()} —`)) {
+    return t.slice(c.length + 3).trim();
+  }
+  return t;
+}
+
+export const EMPTY_ROLE_FORM = {
+  title: '',
+  company: '',
+  contactName: '',
+  contactEmail: '',
+  industry: '',
+  embeddable_requirements: [],
+  green_flags: [],
+  red_flags: [],
+  confirm_flags: [],
+};
+
 export function formFromParsed(data) {
-  const flags = data.suggested_flags || emptyFlags;
+  const root = data?.data && typeof data.data === 'object' ? data.data : data;
+  const flags = root.suggested_flags || root.suggestedFlags || emptyFlags;
+  const company = String(root.company || '').trim();
   return {
-    ...data,
-    embeddable_requirements_text: listToText(data.embeddable_requirements),
-    green_text: listToText(flags.green),
-    red_text: listToText(flags.red),
-    confirm_text: listToText(flags.confirm),
+    ...EMPTY_ROLE_FORM,
+    ...root,
+    company,
+    title: sanitizeParsedTitle(root.title, company),
+    companyType: 'Client',
+    contactName: root.contactName || '',
+    contactEmail: root.contactEmail || '',
+    embeddable_requirements: [...asStringList(root.embeddable_requirements || root.embeddableRequirements)],
+    green_flags: [...asStringList(flags.green)],
+    red_flags: [...asStringList(flags.red)],
+    confirm_flags: [...asStringList(flags.confirm)],
   };
 }
 
 export function formFromSaved(job) {
   const flags = job.suggested_flags || emptyFlags;
+  const raw = job.raw_payload && typeof job.raw_payload === 'object' ? job.raw_payload : {};
+  const hc = job.hiringContact && typeof job.hiringContact === 'object' ? job.hiringContact : {};
   return {
     ...job,
-    embeddable_requirements_text: listToText(job.embeddable_requirements),
-    green_text: listToText(flags.green),
-    red_text: listToText(flags.red),
-    confirm_text: listToText(flags.confirm?.length ? flags.confirm : []),
+    companyType: job.companyType || raw.companyType || 'Client',
+    contactName: job.contactName || raw.contactName || hc.name || '',
+    contactEmail: job.contactEmail || raw.contactEmail || hc.email || '',
+    embeddable_requirements: [...asStringList(job.embeddable_requirements)],
+    green_flags: [...asStringList(flags.green)],
+    red_flags: [...asStringList(flags.red)],
+    confirm_flags: [...asStringList(flags.confirm)],
   };
 }
 
 export function payloadFromForm(form, extras = {}) {
   const payload = {
     ...form,
-    embeddable_requirements: textToList(form.embeddable_requirements_text),
+    companyType: 'Client',
+    embeddable_requirements: asStringList(form.embeddable_requirements),
     suggested_flags: {
-      green: textToList(form.green_text),
-      red: textToList(form.red_text),
-      confirm: textToList(form.confirm_text),
+      green: asStringList(form.green_flags),
+      red: asStringList(form.red_flags),
+      confirm: asStringList(form.confirm_flags),
     },
     status: extras.status ?? form.status ?? 'open',
     ...extras,
   };
-  delete payload.embeddable_requirements_text;
-  delete payload.green_text;
-  delete payload.red_text;
-  delete payload.confirm_text;
+  delete payload.green_flags;
+  delete payload.red_flags;
+  delete payload.confirm_flags;
   delete payload.requirements_count;
   delete payload.embeddings_count;
   delete payload.created_at;
   delete payload.id;
+  delete payload.roleKey;
+  delete payload.jdCode;
+  delete payload.jdVersion;
+  delete payload.roleStatus;
+  if (!extras.roleId) {
+    delete payload.roleId;
+  }
   return payload;
+}
+
+export function locationInputValue(form) {
+  const loc = form?.location;
+  if (!loc) return '';
+  if (typeof loc === 'string') return loc;
+  if (typeof loc === 'object') {
+    return [loc.city, loc.state, loc.country].filter(Boolean).join(', ');
+  }
+  return '';
 }

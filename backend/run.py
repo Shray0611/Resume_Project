@@ -38,6 +38,8 @@ def start_server():
         host="127.0.0.1",
         port=8000,
         reload=True,
+        # Batches rapid file saves so Windows does not spawn a reload worker that dies with KeyboardInterrupt noise.
+        reload_delay=1.0,
         log_config=log_config,
     )
 

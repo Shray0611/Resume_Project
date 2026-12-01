@@ -217,6 +217,7 @@ CRITICAL EXTRACTION RULES:
 4. "suggested_flags.green" holds desirable background, not the core skill. When the job states them, include each of these as its own item: prior venture-backed or startup experience, work at a small or fast-paced team, frontier or advanced AI as a signal of interest, and founder-like initiative. Do not copy a core capability into green.
 5. "suggested_flags.confirm" holds what a resume cannot prove: a schedule such as beyond 996, willingness, on-site intensity, relocation, or a preference the candidate must say out loud. Do not put those in embeddable_requirements or green.
 6. Leave "suggested_flags.red" empty unless the job explicitly states a disqualifier.
+6b. "interviewStages" must capture the full hiring pipeline when the JD mentions it (e.g. "Recruiter screen → HM → onsite"). Use " → " between steps. Do not put interview steps inside embeddable_requirements.
 7. Do not infer a personality from vague praise. Include a trait only when the job gives a concrete action, and then put employer-style traits in green, not in the core list. Skip commentary about past candidates, "keep reading", and sentences that only describe the company's bar.
 8. Use one common name for each technology. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Do not add a tool the job does not mention.
 9. "domain" is exactly one of Technical, Sales, or Marketing. Judge the role, not one side word. Technical is engineering, software, data, or AI. Sales is quota, closing, pipeline, prospecting, or account management. Marketing is brand, campaign, content, or social. A sales job that mentions a CRM stays Sales. An engineering job that mentions revenue once stays Technical.
@@ -309,7 +310,32 @@ def parse_jd(raw_text: str) -> Dict[str, Any]:
 
     user_prompt = JD_PROMPT_TEMPLATE.format(text=text_content)
     data = _call_groq_json(JD_PROMPT_SYSTEM, user_prompt)
-    return normalize_jd_data(data)
+    normalized = normalize_jd_data(data)
+    return _ensure_interview_stages(normalized, text_content)
+
+
+def _ensure_interview_stages(out: Dict[str, Any], raw_text: str) -> Dict[str, Any]:
+    existing = out.get("interviewStages")
+    if existing and str(existing).strip():
+        out["interviewStages"] = str(existing).strip()
+        return out
+    text = str(raw_text or "")
+    patterns = (
+        r"(?is)interview\s*(?:process|stages?)\s*[:\-]\s*(.+?)(?:\n\s*\n|\Z)",
+        r"(?is)hiring\s+process\s*[:\-]\s*(.+?)(?:\n\s*\n|\Z)",
+        r"(?is)interview\s+process\s*\n\s*(.+?)(?:\n\s*\n|\Z)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        line = re.sub(r"\s+", " ", match.group(1).strip())
+        line = re.sub(r"\s*[-–—>]\s*", " → ", line)
+        line = re.sub(r"\s*,\s*", " → ", line)
+        if len(line) > 12:
+            out["interviewStages"] = line[:800]
+            break
+    return out
 
 
 # ─────────────────────────────────────────────────────────────

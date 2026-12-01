@@ -46,6 +46,9 @@ class JDIngestPayload(BaseModel):
 
     title: str = Field(..., description="Job title, e.g. 'Senior Full-Stack Engineer'")
     company: str = Field(..., description="Company name, e.g. 'Acme Corp'")
+    companyType: Optional[str] = Field(default="Client", description="Client or Prospect")
+    contactName: Optional[str] = Field(default=None, description="Hiring contact name")
+    contactEmail: Optional[str] = Field(default=None, description="Hiring contact email")
     industry: Optional[str] = Field(default=None, description="Industry domain")
     fundingStage: Optional[str] = Field(default=None, description="e.g. 'Series A', 'Bootstrapped'")
     companySize: Optional[str] = Field(default=None, description="e.g. '11-50 employees'")
@@ -79,6 +82,11 @@ class JDIngestPayload(BaseModel):
     embeddable_requirements: List[str] = Field(
         default_factory=list,
         description="Single verifiable, resume-style past-tense achievements or skills to embed."
+    )
+
+    roleId: Optional[str] = Field(
+        default=None,
+        description="Optional opening code HS-001 when creating a new role. Auto-assigned if omitted.",
     )
 
     suggested_flags: SuggestedFlags = Field(

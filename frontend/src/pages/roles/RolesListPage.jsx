@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Briefcase, Building2, CircleCheck, ListChecks, Lock, Plus, Search } from 'lucide-react';
 import { listJobs, patchJobStatus } from '../../api/client';
-import { isRoleOpen, roleStatusLabel, roleSummaryLine, roleVersion } from '../../utils/roleHelpers';
+import { isRoleOpen, jdCode, roleId, roleStatusLabel, roleSummaryLine, roleVersion } from '../../utils/roleHelpers';
 import { Banner, Button, PageHeader, ScrollPage, cn } from '../../components/ui';
 
 const TABS = ['Open', 'Closed', 'All'];
@@ -173,8 +173,9 @@ export default function RolesListPage() {
                             <p className="mt-0.5 max-w-[260px] truncate text-xs text-muted-foreground">
                               {roleSummaryLine(job)}
                             </p>
-                            <span className="mt-0.5 inline-block font-mono text-[10px] text-gray-1000 tnum">
-                              v{roleVersion(job)}
+                            <span className="mt-0.5 inline-flex flex-wrap gap-2 font-mono text-[10px] text-gray-1000 tnum">
+                              <span>{jdCode(job)}</span>
+                              <span>{roleId(job)}</span>
                             </span>
                           </div>
                         </div>

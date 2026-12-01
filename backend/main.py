@@ -12,7 +12,7 @@ Phases:
 Run with:
     cd backend
     python run.py
-    # or: uvicorn main:app --reload
+    # or: uvicorn main:app --reload --reload-delay 1
 """
 
 import sys
@@ -24,7 +24,6 @@ from contextlib import asynccontextmanager
 try:
     import uvicorn.config
     import logging.config
-
     _orig_configure_logging = uvicorn.config.Config.configure_logging
 
     def _safe_configure_logging(self):

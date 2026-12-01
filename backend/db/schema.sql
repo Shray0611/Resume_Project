@@ -27,9 +27,23 @@ CREATE TABLE IF NOT EXISTS cities (
     name VARCHAR(120) NOT NULL
 );
 
--- 3. Job Descriptions table (UI metadata, all 27+ company scalar fields, suggested_flags JSONB, NO vectors)
+-- 3. Roles (one logical opening; HS-001, HS-002, …)
+CREATE TABLE IF NOT EXISTS roles (
+    id VARCHAR(16) PRIMARY KEY,
+    title VARCHAR(300) NOT NULL,
+    company VARCHAR(300) NOT NULL,
+    company_type VARCHAR(32) NOT NULL DEFAULT 'Client',
+    hiring_contact JSONB,
+    status VARCHAR(50) NOT NULL DEFAULT 'open',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. Job Descriptions table — one row per JD version (HS-001-01, HS-001-02, …)
 CREATE TABLE IF NOT EXISTS jds (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    role_id VARCHAR(16) REFERENCES roles(id) ON DELETE CASCADE,
+    version_number INTEGER NOT NULL DEFAULT 1,
+    jd_code VARCHAR(32) UNIQUE,
     title VARCHAR(300) NOT NULL,
     company VARCHAR(300) NOT NULL,
     industry VARCHAR(150),
@@ -66,7 +80,10 @@ CREATE TABLE IF NOT EXISTS jds (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. JD Requirements table (text, req_type, weight, and 768-d vector embedding)
+CREATE INDEX IF NOT EXISTS ix_jds_role_id ON jds (role_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_jds_role_version ON jds (role_id, version_number) WHERE role_id IS NOT NULL;
+
+-- 5. JD Requirements table (text, req_type, weight, and 768-d vector embedding)
 CREATE TABLE IF NOT EXISTS jd_requirements (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,

@@ -68,7 +68,40 @@ class City(Base):
     name = Column(String(120), nullable=False)
 
 
-# ── 1. Job Descriptions ─────────────────────────────────────
+# ── 1. Roles (HS-001 …) ────────────────────────────────────
+class Role(Base):
+    """A hiring opening. Each saved JD version belongs to one role."""
+
+    __tablename__ = "roles"
+
+    id = Column(String(16), primary_key=True)
+    title = Column(String(300), nullable=False)
+    company = Column(String(300), nullable=False)
+    company_type = Column(String(32), default="Client", nullable=False)
+    hiring_contact = Column(JSONB, nullable=True)
+    status = Column(String(50), default="open", nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=text("NOW()"),
+        nullable=False,
+    )
+
+    jds = relationship("JD", back_populates="role", lazy="selectin")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "roleId": self.id,
+            "title": self.title,
+            "company": self.company,
+            "companyType": self.company_type,
+            "hiringContact": self.hiring_contact if isinstance(self.hiring_contact, dict) else None,
+            "status": self.status,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+# ── 2. Job Descriptions (HS-001-01 …) ──────────────────────
 class JD(Base):
     """
     Stores company and position fields, domain, the years floor,
@@ -79,6 +112,9 @@ class JD(Base):
     __tablename__ = "jds"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    role_id = Column(String(16), ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    version_number = Column(Integer, default=1, nullable=False)
+    jd_code = Column(String(32), unique=True, nullable=True)
     title = Column(String(300), nullable=False)
     company = Column(String(300), nullable=False)
     industry = Column(String(150), nullable=True)
@@ -122,7 +158,7 @@ class JD(Base):
         nullable=False,
     )
 
-    # Relationship to embeddable requirement vectors
+    role = relationship("Role", back_populates="jds", lazy="selectin")
     requirements_rel = relationship(
         "JDRequirement",
         back_populates="jd",
@@ -132,10 +168,24 @@ class JD(Base):
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes the JD to the expected JSON schema."""
+        raw = self.raw_payload if isinstance(self.raw_payload, dict) else {}
+        hiring_contact = raw.get("hiringContact")
+        if not hiring_contact and (raw.get("contactName") or raw.get("contactEmail")):
+            hiring_contact = {
+                "name": raw.get("contactName"),
+                "email": raw.get("contactEmail"),
+            }
         return {
             "id": str(self.id),
+            "roleId": self.role_id,
+            "jdCode": self.jd_code,
+            "jdVersion": self.version_number,
             "title": self.title,
             "company": self.company,
+            "companyType": raw.get("companyType") or "Client",
+            "contactName": raw.get("contactName"),
+            "contactEmail": raw.get("contactEmail"),
+            "hiringContact": hiring_contact,
             "industry": self.industry,
             "fundingStage": self.funding_stage,
             "companySize": self.company_size,
@@ -166,16 +216,8 @@ class JD(Base):
             "suggested_flags": self.suggested_flags or {"green": [], "red": []},
             "embeddable_requirements": [r.text for r in (self.requirements_rel or [])],
             "created_at": self.created_at.isoformat() if self.created_at else None,
-            "jdVersion": (
-                (self.raw_payload or {}).get("jdVersion", 1)
-                if isinstance(self.raw_payload, dict)
-                else 1
-            ),
-            "roleKey": (
-                (self.raw_payload or {}).get("roleKey")
-                if isinstance(self.raw_payload, dict)
-                else None
-            ),
+            "roleStatus": _posting_status_label(self.status),
+            "roleKey": self.role_id,
         }
 
     def __repr__(self) -> str:
@@ -383,6 +425,15 @@ class CandidateProfile(Base):
 
     def __repr__(self) -> str:
         return f"<CandidateProfile {self.full_name!r} current={self.is_current}>"
+
+
+def _posting_status_label(value: Any) -> str:
+    text = str(value or "open").strip().lower()
+    if text in {"closed", "close"}:
+        return "closed"
+    if text in {"active", "open"}:
+        return "open"
+    return text or "open"
 
 
 def _stored_place(payload: Any, fallback: Any) -> Dict[str, Any]:

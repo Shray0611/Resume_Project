@@ -6,20 +6,28 @@ Job Description parse (Python LLM), save, list, and embedding.
 
 import asyncio
 import logging
-import uuid
 from typing import Dict, Any, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
+from sqlalchemy.orm import selectinload
 
 from db.session import get_db, is_disconnect_error, reset_session
-from db.models import JD, JDRequirement
+from db.models import JD, JDRequirement, Role
 from schemas.llm_schemas import JDIngestPayload
 from services.candidate_filters import canonical_domain
 from services.embedding import embed_batch
 from services.geo_phone import nest_location, place_label
 from services.llm_parser import parse_jd, extract_text_from_pdf, normalize_jd_data
 from services.places import remember_place
+from services.role_ids import (
+    is_valid_role_id,
+    jd_code,
+    next_role_id,
+    next_version_number,
+    normalize_role_id,
+    role_id_exists,
+)
 
 logger = logging.getLogger("jd_ingestion")
 router = APIRouter(prefix="/api/v1", tags=["Job Descriptions"])
@@ -37,20 +45,36 @@ async def _extract_upload_text(file: UploadFile) -> str:
         return content_bytes.decode("latin-1")
 
 
-def _role_meta(payload: JDIngestPayload, existing: Optional[JD] = None) -> Tuple[str, int]:
-    dump = payload.model_dump()
-    role_key = dump.get("roleKey")
-    jd_version = dump.get("jdVersion")
-    if existing and isinstance(existing.raw_payload, dict):
-        if not role_key:
-            role_key = existing.raw_payload.get("roleKey") or str(existing.id)
-        if jd_version is None:
-            jd_version = existing.raw_payload.get("jdVersion", 1)
-    if not role_key:
-        role_key = str(uuid.uuid4())
-    if jd_version is None:
-        jd_version = 1
-    return str(role_key), int(jd_version)
+def _company_type(value: Optional[str]) -> str:
+    text = str(value or "Client").strip()
+    if text.lower() == "prospect":
+        return "Prospect"
+    return "Client"
+
+
+def _hiring_contact(payload: JDIngestPayload) -> Optional[Dict[str, Any]]:
+    name = (payload.contactName or "").strip() if payload.contactName else ""
+    email = (payload.contactEmail or "").strip() if payload.contactEmail else ""
+    if not name and not email:
+        return None
+    return {"name": name or None, "email": email or None}
+
+
+def _sync_role_from_payload(role: Role, payload: JDIngestPayload, posting_status: str) -> None:
+    role.title = payload.title
+    role.company = payload.company
+    role.status = posting_status
+    role.company_type = _company_type(payload.companyType)
+    role.hiring_contact = _hiring_contact(payload)
+
+
+def _posting_status(value: Optional[str]) -> str:
+    text = str(value or "open").strip().lower()
+    if text in {"closed", "close"}:
+        return "closed"
+    if text in {"active", "open"}:
+        return "open"
+    return text or "open"
 
 
 def _apply_jd_fields(
@@ -58,8 +82,8 @@ def _apply_jd_fields(
     payload: JDIngestPayload,
     place: Dict[str, Any],
     ids: Dict[str, Optional[str]],
-    role_key: str,
-    jd_version: int,
+    *,
+    posting_status: Optional[str] = None,
 ) -> None:
     jd.title = payload.title
     jd.company = payload.company
@@ -68,7 +92,7 @@ def _apply_jd_fields(
     jd.company_size = payload.companySize
     jd.company_website = payload.companyWebsite
     jd.company_logo_url = payload.companyLogoUrl
-    jd.status = payload.status
+    jd.status = posting_status or _posting_status(payload.status)
     jd.work_location = payload.workLocation
     jd.location = place_label(place) or None
     jd.country_code = ids["country_code"]
@@ -97,8 +121,9 @@ def _apply_jd_fields(
         **payload.model_dump(by_alias=True),
         "place": place,
         "location": place_label(place),
-        "roleKey": role_key,
-        "jdVersion": jd_version,
+        "roleId": jd.role_id,
+        "jdCode": jd.jd_code,
+        "jdVersion": jd.version_number,
     }
 
 
@@ -161,11 +186,43 @@ async def _prepare_jd_payload(payload: JDIngestPayload, db: AsyncSession):
     return payload, place, ids
 
 
+async def _resolve_new_role_id(payload: JDIngestPayload, db: AsyncSession) -> str:
+    requested = normalize_role_id(payload.roleId or "")
+    if not requested:
+        return await next_role_id(db)
+    if not is_valid_role_id(requested):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Role ID must match HS-### (e.g. HS-005).",
+        )
+    if await role_id_exists(db, requested):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Role {requested} already exists. Choose another ID or leave blank for auto-assign.",
+        )
+    return requested
+
+
 async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dict[str, Any]:
     payload, place, ids = await _prepare_jd_payload(payload, db)
-    role_key, jd_version = _role_meta(payload)
+    posting_status = _posting_status(payload.status)
+    role_id = await _resolve_new_role_id(payload, db)
+    role = Role(
+        id=role_id,
+        title=payload.title,
+        company=payload.company,
+        company_type=_company_type(payload.companyType),
+        hiring_contact=_hiring_contact(payload),
+        status=posting_status,
+    )
+    db.add(role)
+    await db.flush()
+
     jd = JD()
-    _apply_jd_fields(jd, payload, place, ids, role_key, jd_version)
+    jd.role_id = role_id
+    jd.version_number = 1
+    jd.jd_code = jd_code(role_id, 1)
+    _apply_jd_fields(jd, payload, place, ids, posting_status=posting_status)
 
     db.add(jd)
     await db.flush()
@@ -179,6 +236,8 @@ async def persist_jd_pipeline(payload: JDIngestPayload, db: AsyncSession) -> Dic
         "status": "success",
         "message": "Job Description saved and requirement embeddings generated.",
         "jd_id": str(jd.id),
+        "role_id": role_id,
+        "jd_code": jd.jd_code,
         "requirements_count": len(req_texts),
         "vectors_generated": vectors_saved_count,
         "data": jd.to_dict(),
@@ -192,8 +251,13 @@ async def update_jd_pipeline(jd_id: str, payload: JDIngestPayload, db: AsyncSess
         raise HTTPException(status_code=404, detail="Job Description not found")
 
     payload, place, ids = await _prepare_jd_payload(payload, db)
-    role_key, jd_version = _role_meta(payload, jd)
-    _apply_jd_fields(jd, payload, place, ids, role_key, jd_version)
+    posting_status = _posting_status(payload.status)
+    _apply_jd_fields(jd, payload, place, ids, posting_status=posting_status)
+
+    if jd.role_id:
+        role_row = await db.get(Role, jd.role_id)
+        if role_row:
+            _sync_role_from_payload(role_row, payload, posting_status)
 
     req_texts, vectors_saved_count = await _embed_requirements(jd, payload, db, replace_existing=True)
 
@@ -219,21 +283,26 @@ async def create_jd_version_pipeline(
     parent = result.scalar_one_or_none()
     if not parent:
         raise HTTPException(status_code=404, detail="Job Description not found")
+    if not parent.role_id:
+        raise HTTPException(status_code=400, detail="Parent JD has no role_id; re-save after migration.")
 
     payload, place, ids = await _prepare_jd_payload(payload, db)
-    parent_version = 1
-    role_key = str(parent.id)
-    if isinstance(parent.raw_payload, dict):
-        parent_version = int(parent.raw_payload.get("jdVersion") or 1)
-        role_key = parent.raw_payload.get("roleKey") or role_key
+    role_id = parent.role_id
+    version_number = await next_version_number(db, role_id)
+    posting_status = _posting_status(payload.status)
 
-    dump = payload.model_dump()
-    jd_version = int(dump.get("jdVersion") or parent_version + 1)
-    if dump.get("roleKey"):
-        role_key = str(dump["roleKey"])
+    role_row = await db.get(Role, role_id)
+    if role_row:
+        role_row.title = payload.title
+        role_row.company = payload.company
+        if posting_status:
+            role_row.status = posting_status
 
     jd = JD()
-    _apply_jd_fields(jd, payload, place, ids, role_key, jd_version)
+    jd.role_id = role_id
+    jd.version_number = version_number
+    jd.jd_code = jd_code(role_id, version_number)
+    _apply_jd_fields(jd, payload, place, ids, posting_status=posting_status)
 
     db.add(jd)
     await db.flush()
@@ -245,8 +314,10 @@ async def create_jd_version_pipeline(
 
     return {
         "status": "success",
-        "message": f"Job Description saved as version {jd_version}.",
+        "message": f"Job Description saved as {jd.jd_code}.",
         "jd_id": str(jd.id),
+        "role_id": role_id,
+        "jd_code": jd.jd_code,
         "requirements_count": len(req_texts),
         "vectors_generated": vectors_saved_count,
         "data": jd.to_dict(),
@@ -268,6 +339,8 @@ async def parse_jd_file(file: UploadFile = File(...)) -> Dict[str, Any]:
             "status": "parsed",
             "saved": False,
             "file_name": file.filename,
+            "raw_text": raw_text,
+            "extracted_text": raw_text,
             "data": structured,
         }
     except HTTPException:
@@ -321,6 +394,7 @@ async def parse_jd_endpoint(
         return {
             "status": "parsed",
             "saved": False,
+            "raw_text": raw_text,
             "data": structured_json,
         }
     except Exception as e:
@@ -331,12 +405,49 @@ async def parse_jd_endpoint(
 
 
 @router.get(
+    "/roles/next-id",
+    response_model=Dict[str, Any],
+    summary="Preview the next role code for a new opening",
+)
+async def preview_next_role_id(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    role_id = await next_role_id(db)
+    return {
+        "roleId": role_id,
+        "jdCode": jd_code(role_id, 1),
+        "jdVersion": 1,
+    }
+
+
+@router.get(
+    "/roles/check",
+    response_model=Dict[str, Any],
+    summary="Check whether a role ID is valid and available",
+)
+async def check_role_id(role_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    normalized = normalize_role_id(role_id)
+    valid = is_valid_role_id(normalized) if normalized else False
+    available = False
+    if valid:
+        available = not await role_id_exists(db, normalized)
+    return {
+        "roleId": normalized,
+        "valid": valid,
+        "available": available,
+        "jdCode": jd_code(normalized, 1) if valid else None,
+    }
+
+
+@router.get(
     "/jds",
     response_model=Dict[str, Any],
     summary="List saved Job Descriptions",
 )
 async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    result = await db.execute(select(JD).order_by(JD.created_at.desc()))
+    result = await db.execute(
+        select(JD)
+        .options(selectinload(JD.role), selectinload(JD.requirements_rel))
+        .order_by(JD.created_at.desc())
+    )
     jds = result.scalars().all()
     items = []
     for jd in jds:
@@ -362,7 +473,11 @@ async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     summary="Get single ingested Job Description",
 )
 async def get_jd(jd_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    result = await db.execute(select(JD).where(JD.id == jd_id))
+    result = await db.execute(
+        select(JD)
+        .where(JD.id == jd_id)
+        .options(selectinload(JD.role), selectinload(JD.requirements_rel))
+    )
     jd = result.scalar_one_or_none()
     if not jd:
         raise HTTPException(status_code=404, detail="Job Description not found")
@@ -436,7 +551,17 @@ async def patch_jd(
     if not jd:
         raise HTTPException(status_code=404, detail="Job Description not found")
     if "status" in body and body["status"]:
-        jd.status = str(body["status"])
+        posting_status = _posting_status(body["status"])
+        jd.status = posting_status
+        if jd.role_id:
+            role_row = await db.get(Role, jd.role_id)
+            if role_row:
+                role_row.status = posting_status
     await db.commit()
-    await db.refresh(jd)
+    result = await db.execute(
+        select(JD)
+        .where(JD.id == jd_id)
+        .options(selectinload(JD.role), selectinload(JD.requirements_rel))
+    )
+    jd = result.scalar_one()
     return jd.to_dict()

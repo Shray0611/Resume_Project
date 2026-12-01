@@ -38,11 +38,12 @@ export function PageHeader({ title, meta, actions }) {
   );
 }
 
-export function ScrollPage({ children, className }) {
+export function ScrollPage({ children, className, scroll = true }) {
   return (
     <div
       className={cn(
-        'mx-auto flex h-full w-full max-w-[1440px] flex-col gap-3 px-4 pt-3.5 pb-6 sm:px-6 no-scrollbar overflow-y-auto',
+        'mx-auto flex h-full w-full max-w-[1440px] flex-col gap-3 px-4 pt-3.5 sm:px-6',
+        scroll ? 'no-scrollbar overflow-y-auto pb-6' : 'min-h-0 overflow-hidden pb-0',
         className,
       )}
     >

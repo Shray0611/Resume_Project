@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { getJob } from '../../api/client';
 import { placeLabel, yearsLabel } from '../../utils/formatProfile';
-import { roleStatusLabel, roleVersion } from '../../utils/roleHelpers';
+import { jdCode, roleId, roleStatusLabel, roleVersion } from '../../utils/roleHelpers';
 import { Banner, Button, PageHeader, ScrollPage } from '../../components/ui';
 
 function Tag({ children }) {
@@ -14,7 +14,8 @@ function Tag({ children }) {
 }
 
 export default function RoleDetailPage() {
-  const { roleId } = useParams();
+  // Route param is the JD row UUID (`job.id`), not the HS-### role code.
+  const { roleId: jdId } = useParams();
   const navigate = useNavigate();
   const [job, setJob] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -23,11 +24,11 @@ export default function RoleDetailPage() {
 
   useEffect(() => {
     setLoading(true);
-    getJob(roleId)
+    getJob(jdId)
       .then(setJob)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [roleId]);
+  }, [jdId]);
 
   if (loading) {
     return (
@@ -74,6 +75,8 @@ export default function RoleDetailPage() {
 
       <div className="flex flex-wrap gap-2">
         <Tag>{roleStatusLabel(job)}</Tag>
+        <Tag>{jdCode(job)}</Tag>
+        <Tag>{roleId(job)}</Tag>
         <Tag>v{roleVersion(job)}</Tag>
         <Tag>{job.workLocation || 'n/a'}</Tag>
         <Tag>{placeLabel(job.location) || 'n/a'}</Tag>

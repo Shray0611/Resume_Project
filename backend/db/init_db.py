@@ -8,9 +8,11 @@ Runs on app startup to:
   4. Create HNSW indexes on both embedding columns
 
 Idempotent — safe to run on every boot.
+Heavy row backfills run only while legacy data still needs migration.
 """
 
 import json
+import os
 
 from sqlalchemy import text
 from db.session import engine
@@ -183,11 +185,253 @@ async def init_db() -> None:
                 """
             )
         )
+        await _ensure_roles(conn)
         await _seed_countries(conn)
-        await _backfill_filters(conn)
         await _link_place_codes(conn)
 
+        force_backfill = os.getenv("RESUME_MASKER_FORCE_DB_BACKFILL", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        roles_ready = await _roles_pipeline_ready(conn)
+        if force_backfill or not roles_ready:
+            await _backfill_filters(conn)
+        await _backfill_roles(conn)
+        if force_backfill or not roles_ready or await _has_legacy_active_jds(conn):
+            await conn.execute(
+                text("UPDATE jds SET status = 'open' WHERE lower(trim(status)) = 'active'")
+            )
+
     print("✅  Database initialized — extension, tables, candidate_profiles, and HNSW indexes ready.")
+
+
+async def _roles_pipeline_ready(conn) -> bool:
+    """True when every JD is linked to a role code — skip heavy per-row backfills."""
+    col = await conn.execute(
+        text(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'jds' AND column_name = 'role_id'
+            """
+        )
+    )
+    if not col.scalar():
+        return False
+    col = await conn.execute(
+        text(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'jds' AND column_name = 'jd_code'
+            """
+        )
+    )
+    if not col.scalar():
+        return False
+    missing_role = await conn.execute(text("SELECT 1 FROM jds WHERE role_id IS NULL LIMIT 1"))
+    if missing_role.scalar():
+        return False
+    missing_code = await conn.execute(text("SELECT 1 FROM jds WHERE jd_code IS NULL LIMIT 1"))
+    if missing_code.scalar():
+        return False
+    table = await conn.execute(
+        text(
+            """
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = 'roles'
+            """
+        )
+    )
+    if not table.scalar():
+        return False
+    return True
+
+
+async def _has_legacy_active_jds(conn) -> bool:
+    row = await conn.execute(
+        text("SELECT 1 FROM jds WHERE lower(trim(status)) = 'active' LIMIT 1")
+    )
+    return bool(row.scalar())
+
+
+async def _ensure_roles(conn) -> None:
+    await conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS roles (
+                id VARCHAR(16) PRIMARY KEY,
+                title VARCHAR(300) NOT NULL,
+                company VARCHAR(300) NOT NULL,
+                status VARCHAR(50) NOT NULL DEFAULT 'open',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+    )
+    await conn.execute(
+        text("ALTER TABLE jds ADD COLUMN IF NOT EXISTS role_id VARCHAR(16) REFERENCES roles(id) ON DELETE CASCADE")
+    )
+    await conn.execute(text("ALTER TABLE jds ADD COLUMN IF NOT EXISTS version_number INTEGER NOT NULL DEFAULT 1"))
+    await conn.execute(text("ALTER TABLE jds ADD COLUMN IF NOT EXISTS jd_code VARCHAR(32)"))
+    await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_jds_jd_code ON jds (jd_code) WHERE jd_code IS NOT NULL"))
+    await conn.execute(
+        text(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_jds_role_version
+            ON jds (role_id, version_number)
+            WHERE role_id IS NOT NULL
+            """
+        )
+    )
+    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jds_role_id ON jds (role_id)"))
+    await conn.execute(text("ALTER TABLE roles ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ"))
+    await conn.execute(text("ALTER TABLE roles ALTER COLUMN created_at SET DEFAULT NOW()"))
+    await conn.execute(text("UPDATE roles SET created_at = NOW() WHERE created_at IS NULL"))
+    await conn.execute(text("ALTER TABLE roles ADD COLUMN IF NOT EXISTS company_type VARCHAR(32) NOT NULL DEFAULT 'Client'"))
+    await conn.execute(text("ALTER TABLE roles ADD COLUMN IF NOT EXISTS hiring_contact JSONB"))
+
+
+def _row_dict(row) -> dict:
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None:
+        return dict(mapping)
+    return {
+        "id": row[0],
+        "title": row[1],
+        "company": row[2],
+        "status": row[3],
+        "raw_payload": row[4],
+        "created_at": row[5] if len(row) > 5 else None,
+    }
+
+
+def _legacy_payload(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+async def _backfill_roles(conn) -> None:
+    """Assign HS-### and HS-###-## to legacy JD rows without role_id."""
+    from services.role_ids import jd_code as format_jd_code
+
+    rows = await conn.execute(
+        text(
+            """
+            SELECT id::text, title, company, status, raw_payload, created_at
+            FROM jds
+            WHERE role_id IS NULL
+            ORDER BY created_at ASC
+            """
+        )
+    )
+    pending = rows.fetchall()
+    if not pending:
+        return
+
+    counter = await conn.execute(
+        text(
+            """
+            SELECT COALESCE(
+                MAX(CAST(NULLIF(regexp_replace(id, '^HS-', ''), '') AS INTEGER)), 0
+            )
+            FROM roles
+            WHERE id ~ '^HS-[0-9]+$'
+            """
+        )
+    )
+    next_num = int(counter.scalar_one())
+
+    grouped: dict[str, list] = {}
+    singles = []
+    for row in pending:
+        item = _row_dict(row)
+        raw = _legacy_payload(item.get("raw_payload"))
+        legacy_key = raw.get("roleKey") or raw.get("roleId")
+        if legacy_key:
+            grouped.setdefault(str(legacy_key), []).append(item)
+        else:
+            singles.append(item)
+
+    role_insert = text(
+        """
+        INSERT INTO roles (id, title, company, status, created_at)
+        VALUES (:id, :title, :company, :status, COALESCE(:created_at, NOW()))
+        ON CONFLICT (id) DO UPDATE SET
+            title = EXCLUDED.title,
+            company = EXCLUDED.company,
+            status = EXCLUDED.status,
+            created_at = COALESCE(roles.created_at, EXCLUDED.created_at)
+        """
+    )
+
+    for group_rows in grouped.values():
+        next_num += 1
+        role_id = f"HS-{next_num:03d}"
+        anchor = group_rows[0]
+        status = str(anchor.get("status") or "open").lower()
+        if status == "active":
+            status = "open"
+        role_created = min(
+            (r["created_at"] for r in group_rows if r.get("created_at") is not None),
+            default=None,
+        )
+        await conn.execute(
+            role_insert,
+            {
+                "id": role_id,
+                "title": anchor["title"],
+                "company": anchor["company"],
+                "status": status,
+                "created_at": role_created,
+            },
+        )
+        group_rows.sort(key=lambda r: _legacy_payload(r.get("raw_payload")).get("jdVersion", 1))
+        for idx, row in enumerate(group_rows, start=1):
+            code = format_jd_code(role_id, idx)
+            await conn.execute(
+                text(
+                    """
+                    UPDATE jds
+                    SET role_id = :role_id, version_number = :ver, jd_code = :code
+                    WHERE id = CAST(:jid AS uuid)
+                    """
+                ),
+                {"role_id": role_id, "ver": idx, "code": code, "jid": row["id"]},
+            )
+
+    for row in singles:
+        next_num += 1
+        role_id = f"HS-{next_num:03d}"
+        status = str(row.get("status") or "open").lower()
+        if status == "active":
+            status = "open"
+        await conn.execute(
+            role_insert,
+            {
+                "id": role_id,
+                "title": row["title"],
+                "company": row["company"],
+                "status": status,
+                "created_at": row.get("created_at"),
+            },
+        )
+        code = format_jd_code(role_id, 1)
+        await conn.execute(
+            text(
+                """
+                UPDATE jds
+                SET role_id = :role_id, version_number = 1, jd_code = :code
+                WHERE id = CAST(:jid AS uuid)
+                """
+            ),
+            {"role_id": role_id, "code": code, "jid": row["id"]},
+        )
 
 
 async def _link_place_codes(conn) -> None:
@@ -237,6 +481,10 @@ async def _retire_uuid_places(conn) -> None:
 
 
 async def _seed_countries(conn) -> None:
+    count_row = await conn.execute(text("SELECT COUNT(*)::int FROM countries"))
+    existing = int(count_row.scalar() or 0)
+    if existing >= len(COUNTRIES):
+        return
     for code, name, dial, _aliases in COUNTRIES:
         await conn.execute(
             text(

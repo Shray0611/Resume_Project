@@ -78,6 +78,15 @@ export function parseJobText(rawText) {
   });
 }
 
+export function getNextRoleId() {
+  return request('/api/v1/roles/next-id');
+}
+
+export function checkRoleId(roleId) {
+  const q = encodeURIComponent(roleId || '');
+  return request(`/api/v1/roles/check?role_id=${q}`);
+}
+
 export function saveJob(payload) {
   return request('/api/v1/ingest-jd', {
     method: 'POST',
