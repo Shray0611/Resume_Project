@@ -9,8 +9,8 @@ import logging
 from typing import Dict, Any, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, delete
-from sqlalchemy.orm import selectinload
+from sqlalchemy import case, delete, func, select
+from sqlalchemy.orm import noload, selectinload
 
 from db.session import get_db, is_disconnect_error, reset_session
 from db.models import JD, JDRequirement, Role
@@ -445,24 +445,30 @@ async def check_role_id(role_id: str, db: AsyncSession = Depends(get_db)) -> Dic
 async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     result = await db.execute(
         select(JD)
-        .options(selectinload(JD.role), selectinload(JD.requirements_rel))
+        .options(selectinload(JD.role), noload(JD.requirements_rel))
         .order_by(JD.created_at.desc())
     )
     jds = result.scalars().all()
+
+    counts_result = await db.execute(
+        select(
+            JDRequirement.jd_id,
+            func.count(JDRequirement.id).label("requirements_count"),
+            func.sum(case((JDRequirement.embedding.is_not(None), 1), else_=0)).label("embeddings_count"),
+        ).group_by(JDRequirement.jd_id)
+    )
+    counts_by_jd = {
+        row.jd_id: (int(row.requirements_count or 0), int(row.embeddings_count or 0))
+        for row in counts_result.all()
+    }
+
     items = []
     for jd in jds:
-        req_count = await db.execute(
-            select(func.count(JDRequirement.id)).where(JDRequirement.jd_id == jd.id)
-        )
-        emb_count = await db.execute(
-            select(func.count(JDRequirement.id)).where(
-                JDRequirement.jd_id == jd.id,
-                JDRequirement.embedding.is_not(None),
-            )
-        )
+        req_count, emb_count = counts_by_jd.get(jd.id, (0, 0))
         data = jd.to_dict()
-        data["requirements_count"] = int(req_count.scalar() or 0)
-        data["embeddings_count"] = int(emb_count.scalar() or 0)
+        data["embeddable_requirements"] = []
+        data["requirements_count"] = req_count
+        data["embeddings_count"] = emb_count
         items.append(data)
     return {"count": len(items), "jds": items}
 
@@ -481,8 +487,8 @@ async def get_jd(jd_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, An
     jd = result.scalar_one_or_none()
     if not jd:
         raise HTTPException(status_code=404, detail="Job Description not found")
+    reqs = list(jd.requirements_rel or [])
     data = jd.to_dict()
-    reqs = (await db.execute(select(JDRequirement).where(JDRequirement.jd_id == jd.id))).scalars().all()
     data["requirements_count"] = len(reqs)
     data["embeddings_count"] = sum(1 for r in reqs if r.embedding is not None)
     data["embeddable_requirements"] = [r.text for r in reqs]
