@@ -20,11 +20,14 @@ from google import genai
 from google.genai import types
 
 API_KEY = os.getenv("GEMINI_API_KEY")
-EMBEDDING_MODELS = [
-    os.getenv("GEMINI_EMBEDDING_MODEL") or "gemini-embedding-2",
-    "gemini-embedding-001",
-    "text-embedding-004",
-]
+# Google AI Studio: use gemini-embedding-001 (GA) or gemini-embedding-2.
+# text-embedding-004 is not available on embedContent v1 (Vertex/legacy only).
+_DEFAULT_MODEL = "gemini-embedding-001"
+_env_model = (os.getenv("GEMINI_EMBEDDING_MODEL") or "").strip()
+EMBEDDING_MODELS = []
+for name in (_env_model or _DEFAULT_MODEL, "gemini-embedding-2", "gemini-embedding-001"):
+    if name and name not in EMBEDDING_MODELS and name != "text-embedding-004":
+        EMBEDDING_MODELS.append(name)
 EMBEDDING_DIM = 768
 BATCH_SIZE = 32
 

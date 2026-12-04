@@ -112,13 +112,19 @@ export function useJob(jdId, options = {}) {
     queryFn: () => getJob(jdId),
     enabled,
   });
-  const data = detailQuery.data ?? listRow;
-  const isResolving = enabled && !data && (detailQuery.isPending || listQuery.isPending);
+  const detail = detailQuery.data;
+  const data = detail ?? listRow;
+  // GET /jds list omits embeddable_requirements; detail fetch is required for role setup UI.
+  const isResolving =
+    enabled &&
+    !detail &&
+    !detailQuery.isError &&
+    (detailQuery.isPending || detailQuery.isFetching || (!listRow && listQuery.isPending));
   return {
     ...detailQuery,
     data,
     listRow,
-    detail: detailQuery.data,
+    detail,
     isResolving,
     isError: detailQuery.isError && !listRow,
   };

@@ -12,7 +12,10 @@ import {
   ContextOnlyBadge,
   RoleSummaryReadCard,
 } from './RoleJdSummarySection';
+import RoleRequirementsSection from '../RoleRequirementsSection';
 import { cn } from '../ui';
+
+const noop = () => {};
 
 function TypeBadge({ children }) {
   return (
@@ -88,6 +91,13 @@ export default function RoleDetailsTab({ job, versions = [] }) {
           </DetailCard>
         </div>
       </div>
+
+      <RoleRequirementsSection
+        form={form}
+        setField={noop}
+        patchFields={noop}
+        readOnly
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <DetailCard
