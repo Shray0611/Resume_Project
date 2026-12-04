@@ -57,9 +57,11 @@ export default function MatchingPage() {
         const pick =
           preselectedJd && jobsRes.jds?.some((j) => j.id === preselectedJd)
             ? preselectedJd
-            : jobsRes.jds?.[0]?.id;
+            : jobsRes.jds?.find((j) => j.isScoringVersion)?.id || jobsRes.jds?.[0]?.id;
         if (pick) setJdId(pick);
-        if (resumesRes.resumes?.[0]) setResumeId(resumesRes.resumes[0].id);
+        const resumePick =
+          resumesRes.resumes?.find((r) => r.isScoringVersion)?.id || resumesRes.resumes?.[0]?.id;
+        if (resumePick) setResumeId(resumePick);
       })
       .catch((err) => setError(err.message));
   }, [preselectedJd]);

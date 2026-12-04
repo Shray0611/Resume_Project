@@ -7,8 +7,11 @@ from services.candidate_filters import (
     canonical_domain,
     domains_match,
     experience_bounds,
+    experience_rejection,
+    format_experience_duration,
     infer_domain,
     minimum_years,
+    months_from_experience,
     years_from_experience,
     years_rejection,
 )
@@ -61,6 +64,14 @@ class FilterTests(unittest.TestCase):
         )
         self.assertIsNone(years_from_experience([{"role": "Engineer", "period": ""}]))
         self.assertIsNone(years_from_experience([]))
+
+    def test_month_precision_from_dates(self):
+        experience = [{"period": {"start_date": "2021-06", "end_date": "2023-01"}}]
+        self.assertEqual(months_from_experience(experience), 19)
+
+    def test_experience_rejection_uses_month_labels(self):
+        self.assertIsNone(experience_rejection(30, 24, 72))
+        self.assertIn("under", experience_rejection(23, 24, None) or "")
 
 
 if __name__ == "__main__":

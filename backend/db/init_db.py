@@ -17,7 +17,15 @@ import os
 from sqlalchemy import text
 from db.session import engine
 from db.models import Base
-from services.candidate_filters import canonical_domain, experience_bounds, infer_domain, years_from_experience
+from services.candidate_filters import (
+    apply_experience_duration_fields,
+    canonical_domain,
+    experience_bounds,
+    infer_domain,
+    months_from_experience,
+    resolve_experience_total_months,
+    years_from_experience,
+)
 from services.geo_phone import COUNTRIES, dial_code, nest_location, place_keys, place_label
 from services.candidate_ids import resume_code
 from services.llm_parser import make_candidate_key, normalize_resume_data, reshape_saved_resume, _resume_headline
@@ -165,6 +173,123 @@ async def init_db() -> None:
         await conn.execute(
             text(
                 """
+                ALTER TABLE candidates
+                    ADD COLUMN IF NOT EXISTS scoring_resume_id UUID REFERENCES resumes(id) ON DELETE SET NULL
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE roles
+                    ADD COLUMN IF NOT EXISTS scoring_jd_id UUID REFERENCES jds(id) ON DELETE SET NULL
+                """
+            )
+        )
+        await _backfill_scoring_versions(conn)
+        await conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS jd_resume_matches (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,
+                    resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+                    candidate_id VARCHAR(16),
+                    similarity_percentage DOUBLE PRECISION NOT NULL,
+                    rank INTEGER NOT NULL DEFAULT 0,
+                    shortlisted BOOLEAN NOT NULL DEFAULT FALSE,
+                    llm_score DOUBLE PRECISION,
+                    llm_breakdown JSONB,
+                    llm_scored_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (jd_id, resume_id)
+                )
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_jd_resume_matches_jd_id
+                ON jd_resume_matches (jd_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_jd_resume_matches_resume_id
+                ON jd_resume_matches (resume_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jds
+                    ADD COLUMN IF NOT EXISTS match_similarity_bar INTEGER NOT NULL DEFAULT 50
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jd_resume_matches
+                    ADD COLUMN IF NOT EXISTS llm_score DOUBLE PRECISION,
+                    ADD COLUMN IF NOT EXISTS llm_breakdown JSONB,
+                    ADD COLUMN IF NOT EXISTS llm_scored_at TIMESTAMPTZ
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE resumes
+                    ADD COLUMN IF NOT EXISTS match_similarity_bar INTEGER NOT NULL DEFAULT 50
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS resume_jd_matches (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+                    jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,
+                    candidate_id VARCHAR(16),
+                    similarity_percentage DOUBLE PRECISION NOT NULL,
+                    rank INTEGER NOT NULL DEFAULT 0,
+                    shortlisted BOOLEAN NOT NULL DEFAULT FALSE,
+                    llm_score DOUBLE PRECISION,
+                    llm_breakdown JSONB,
+                    llm_scored_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (resume_id, jd_id)
+                )
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_resume_jd_matches_resume_id
+                ON resume_jd_matches (resume_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_resume_jd_matches_jd_id
+                ON resume_jd_matches (jd_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
                 ALTER TABLE resumes
                     ADD COLUMN IF NOT EXISTS candidate_id VARCHAR(16) REFERENCES candidates(id) ON DELETE SET NULL,
                     ADD COLUMN IF NOT EXISTS version_number INTEGER NOT NULL DEFAULT 1,
@@ -173,7 +298,9 @@ async def init_db() -> None:
                     ADD COLUMN IF NOT EXISTS headline TEXT,
                     ADD COLUMN IF NOT EXISTS style VARCHAR(32) NOT NULL DEFAULT 'traditional',
                     ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
-                    ADD COLUMN IF NOT EXISTS years_experience INTEGER
+                    ADD COLUMN IF NOT EXISTS years_experience INTEGER,
+                    ADD COLUMN IF NOT EXISTS experience_months INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS experience_total_months INTEGER
                 """
             )
         )
@@ -199,7 +326,19 @@ async def init_db() -> None:
                 """
                 ALTER TABLE candidate_profiles
                     ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
-                    ADD COLUMN IF NOT EXISTS years_experience INTEGER
+                    ADD COLUMN IF NOT EXISTS years_experience INTEGER,
+                    ADD COLUMN IF NOT EXISTS experience_months INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS experience_total_months INTEGER,
+                    ADD COLUMN IF NOT EXISTS linkedin VARCHAR(500)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jds
+                    ADD COLUMN IF NOT EXISTS min_experience_months INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS max_experience_months INTEGER NOT NULL DEFAULT 0
                 """
             )
         )
@@ -768,20 +907,34 @@ async def _backfill_filters(conn) -> None:
         domain = canonical_domain(parsed.get("domain")) or infer_domain(
             f"{roles} {' '.join(str(skill) for skill in skills)}"
         )
+        apply_experience_duration_fields(reshaped, experience=experience)
         years = reshaped.get("years_experience")
+        exp_mo = reshaped.get("experience_months") or 0
+        total_mo = reshaped.get("experience_total_months")
         if years is None:
             years = years_from_experience(experience)
+        if total_mo is None and years is not None:
+            total_mo = int(years) * 12 + int(exp_mo or 0)
         await conn.execute(
             text(
                 """
                 UPDATE resumes
                 SET domain = :domain,
                     years_experience = :years,
+                    experience_months = :experience_months,
+                    experience_total_months = :experience_total_months,
                     raw_parsed = CAST(:raw AS jsonb)
                 WHERE id = :id
                 """
             ),
-            {"id": row["id"], "domain": domain, "years": years, "raw": json.dumps(reshaped)},
+            {
+                "id": row["id"],
+                "domain": domain,
+                "years": years,
+                "experience_months": exp_mo or 0,
+                "experience_total_months": total_mo,
+                "raw": json.dumps(reshaped),
+            },
         )
 
     profiles = await conn.execute(
@@ -799,13 +952,22 @@ async def _backfill_filters(conn) -> None:
         domain = canonical_domain(profile.get("domain")) or infer_domain(
             f"{roles} {' '.join(str(skill) for skill in skills)}"
         )
-        years = years_from_experience(experience)
+        apply_experience_duration_fields(reshaped, experience=experience)
+        years = reshaped.get("years_experience")
+        exp_mo = reshaped.get("experience_months") or 0
+        total_mo = reshaped.get("experience_total_months")
+        if years is None:
+            years = years_from_experience(experience)
+        if total_mo is None and years is not None:
+            total_mo = int(years) * 12 + int(exp_mo or 0)
         await conn.execute(
             text(
                 """
                 UPDATE candidate_profiles
                 SET domain = :domain,
                     years_experience = :years,
+                    experience_months = :experience_months,
+                    experience_total_months = :experience_total_months,
                     phone = :phone,
                     location = :location,
                     country_code = :country,
@@ -821,6 +983,8 @@ async def _backfill_filters(conn) -> None:
                 "id": row["id"],
                 "domain": domain,
                 "years": years,
+                "experience_months": exp_mo or 0,
+                "experience_total_months": total_mo,
                 "phone": contact.get("phone") or row["phone"],
                 "location": place_label(place) or row["location"],
                 "country": country,
@@ -831,3 +995,39 @@ async def _backfill_filters(conn) -> None:
                 "profile": json.dumps(reshaped),
             },
         )
+
+
+async def _backfill_scoring_versions(conn) -> None:
+    """Point scoring pointers at the newest version when unset."""
+    await conn.execute(
+        text(
+            """
+            UPDATE candidates c
+            SET scoring_resume_id = sub.id
+            FROM (
+                SELECT DISTINCT ON (candidate_id) id, candidate_id
+                FROM resumes
+                WHERE candidate_id IS NOT NULL
+                ORDER BY candidate_id, version_number ASC, created_at ASC
+            ) sub
+            WHERE c.id = sub.candidate_id
+              AND c.scoring_resume_id IS NULL
+            """
+        )
+    )
+    await conn.execute(
+        text(
+            """
+            UPDATE roles r
+            SET scoring_jd_id = sub.id
+            FROM (
+                SELECT DISTINCT ON (role_id) id, role_id
+                FROM jds
+                WHERE role_id IS NOT NULL
+                ORDER BY role_id, version_number ASC, created_at ASC
+            ) sub
+            WHERE r.id = sub.role_id
+              AND r.scoring_jd_id IS NULL
+            """
+        )
+    )

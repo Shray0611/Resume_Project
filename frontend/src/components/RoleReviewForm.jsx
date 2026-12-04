@@ -258,17 +258,55 @@ function CategoryFields({ form, setField }) {
         <Field label="YOE (as written)">
           <FieldInput value={form.yoe || ''} onChange={(e) => setField('yoe', e.target.value)} />
         </Field>
-        <Field label="Min / max years">
-          <div className="flex gap-2">
+        <Field label="Min experience (years + months)">
+          <div className="flex flex-wrap gap-2">
             <FieldInput
               type="number"
+              min={0}
+              placeholder="Years"
+              className="tnum"
               value={form.minYears ?? ''}
               onChange={(e) => setField('minYears', e.target.value === '' ? null : Number(e.target.value))}
             />
             <FieldInput
               type="number"
+              min={0}
+              max={11}
+              placeholder="Mo"
+              className="tnum w-20"
+              value={form.minExperienceMonths ?? ''}
+              onChange={(e) =>
+                setField(
+                  'minExperienceMonths',
+                  e.target.value === '' ? 0 : Math.min(11, Number(e.target.value)),
+                )
+              }
+            />
+          </div>
+        </Field>
+        <Field label="Max experience (years + months)">
+          <div className="flex flex-wrap gap-2">
+            <FieldInput
+              type="number"
+              min={0}
+              placeholder="Years"
+              className="tnum"
               value={form.maxYears ?? ''}
               onChange={(e) => setField('maxYears', e.target.value === '' ? null : Number(e.target.value))}
+            />
+            <FieldInput
+              type="number"
+              min={0}
+              max={11}
+              placeholder="Mo"
+              className="tnum w-20"
+              value={form.maxExperienceMonths ?? ''}
+              onChange={(e) =>
+                setField(
+                  'maxExperienceMonths',
+                  e.target.value === '' ? 0 : Math.min(11, Number(e.target.value)),
+                )
+              }
             />
           </div>
         </Field>

@@ -22,6 +22,65 @@ logger = logging.getLogger("llm_match")
 EVIDENCE_PER_REQUIREMENT = 4
 EVIDENCE_PACKET_LIMIT = 16
 
+ROLE_FOR_CANDIDATE_PROMPT = """You are matching open roles to one candidate for HeroScouter.
+
+You receive one job's requirements and green flags, plus resume sections retrieved for that candidate. Decide how well this role fits the candidate. Score only from the resume text. Do not invent experience. Do not use the vector similarity number as the score.
+
+Score every requirement from 1 to 5. Use only these whole numbers.
+
+1. Not shown on the resume. Nothing states the requirement or a real part of it.
+2. Weak fit. Only a minor or neighboring detail appears. A related tool in a skills list, without the work itself, is a 2.
+3. Partial fit. One essential part is on the resume, or the skill is only named when the role asks for hands-on work.
+4. Strong fit. Most of the requirement is on the resume in experience or a project. One qualifier is missing.
+5. Complete fit. The resume states the requirement directly, including the important qualifiers.
+
+A skills-list mention proves the candidate lists that skill. It does not by itself prove production deployment, hands-on depth, or a full score of 5.
+
+Score every green flag from 1 to 5 with the same meanings. A green flag is desirable, not mandatory.
+
+Evidence rules:
+- Use only the supplied chunk_id values.
+- Copy the resume text exactly.
+- A score of 1 has an empty matched_resume_chunks list.
+- A score of 2 or higher has at least one supporting resume section.
+- Explain what on the resume supports this role. Do not say "chunk".
+
+Averages:
+- requirements_average = sum of the requirement scores divided by the number of requirements.
+- If there are no green flags, final_score = requirements_average.
+- If there are green flags, green_flags_average = sum of the green flag scores divided by the number of green flags, and final_score = (requirements_average + green_flags_average) / 2.
+- Round every average to one decimal place.
+
+Return JSON only:
+{
+  "requirement_matches": [
+    {
+      "requirement_id": "",
+      "requirement": "",
+      "score": 1,
+      "matched_resume_chunks": [
+        {"chunk_id": "", "section": "", "text": "", "matched_evidence": ""}
+      ],
+      "explanation": ""
+    }
+  ],
+  "green_flag_matches": [
+    {
+      "green_flag_id": "",
+      "green_flag": "",
+      "score": 1,
+      "matched_resume_chunks": [],
+      "explanation": ""
+    }
+  ],
+  "summary": {
+    "requirements_average": 0,
+    "green_flags_average": null,
+    "final_score": 0
+  }
+}
+"""
+
 SYSTEM_PROMPT = """You are an evidence-based resume evaluator for HeroScouter.
 
 You receive job requirements, green flags, and resume chunks retrieved by vector search. Score the resume only from those chunks. Do not invent experience. Do not use the vector similarity number as the score.
@@ -356,11 +415,12 @@ def _retry_after_seconds(exc: Exception) -> float:
     return 20.0
 
 
-def request_judgement(user_prompt: str) -> Dict[str, Any]:
+def request_judgement(user_prompt: str, perspective: str = "candidate_for_role") -> Dict[str, Any]:
     """One Groq JSON score. Retries when the free-tier minute cap is full."""
+    system = ROLE_FOR_CANDIDATE_PROMPT if perspective == "role_for_candidate" else SYSTEM_PROMPT
     client = get_groq_client()
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system},
         {"role": "user", "content": user_prompt},
     ]
     allow_reasoning = True

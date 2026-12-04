@@ -6,14 +6,27 @@ Resume parsing (Python LLM), candidate profile save, chunking, and embedding.
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import delete, select, func
 
 from db.session import get_db
-from db.models import Resume, ResumeChunk, CandidateProfile
-from services.candidate_registry import resolve_candidate_for_ingest
+from db.models import Resume, ResumeChunk, CandidateProfile, Candidate
+from services.scoring_versions import (
+    reassign_scoring_after_resume_delete,
+    scoring_resume_id_by_candidate,
+)
+from services.candidate_ids import (
+    is_valid_candidate_id,
+    next_candidate_id,
+    next_resume_version,
+    normalize_candidate_id,
+    resume_code,
+    resume_version_exists,
+    candidate_id_exists,
+)
+from services.candidate_registry import CandidateIngestError, resolve_candidate_for_ingest
 from schemas.llm_schemas import ResumeIngestPayload
 from services.resume_chunker import chunk_resume, ChunkItem
 from services.embedding import embed_batch
@@ -26,38 +39,84 @@ from services.llm_parser import (
 )
 
 logger = logging.getLogger("resume_router")
-router = APIRouter(prefix="/api/v1", tags=["Resumes"])
+router = APIRouter(prefix="/api/v1", tags=["Candidates"])
 
 
-def _latest_experience(
+def _experience_jobs(
     resume: Resume,
     profile: Optional[CandidateProfile],
-) -> Tuple[str, str]:
-    """Most recent role line and a short years/domain meta line for the library table."""
-    jobs: List[Any] = []
+) -> List[Any]:
     if profile is not None and isinstance(profile.experience, list):
-        jobs = profile.experience
-    elif isinstance(resume.raw_parsed, dict):
+        return profile.experience
+    if isinstance(resume.raw_parsed, dict):
         raw_jobs = resume.raw_parsed.get("experience")
         if isinstance(raw_jobs, list):
-            jobs = raw_jobs
-    latest = jobs[0] if jobs and isinstance(jobs[0], dict) else {}
-    role = str(latest.get("role") or "").strip()
-    company = str(latest.get("company") or "").strip()
-    if role and company:
-        primary = f"{role} @ {company}"
+            return raw_jobs
+    return []
+
+
+def _target_role_name(
+    headline: Optional[str],
+    resume: Resume,
+    profile: Optional[CandidateProfile],
+) -> str:
+    text = str(headline or "").strip()
+    if text:
+        return text.split("·")[0].strip() or text
+    for job in _experience_jobs(resume, profile):
+        if not isinstance(job, dict):
+            continue
+        title = str(job.get("role") or "").strip()
+        if title:
+            return title
+    return ""
+
+
+def _attr(row: Any, name: str) -> Any:
+    if row is None:
+        return None
+    try:
+        return getattr(row, name)
+    except AttributeError:
+        return None
+
+
+def _experience_duration_values(
+    resume: Resume,
+    profile: Optional[CandidateProfile],
+) -> Dict[str, Optional[int]]:
+    raw = resume.raw_parsed if isinstance(resume.raw_parsed, dict) else {}
+    total = _attr(resume, "experience_total_months")
+    months = _attr(resume, "experience_months")
+    years = _attr(resume, "years_experience")
+    if profile is not None:
+        if total is None:
+            total = _attr(profile, "experience_total_months")
+        if months is None and _attr(profile, "experience_months") is not None:
+            months = _attr(profile, "experience_months")
+        if years is None:
+            years = _attr(profile, "years_experience")
+    if total is None:
+        total = raw.get("experience_total_months")
+    if months is None:
+        months = raw.get("experience_months")
+    if years is None:
+        years = raw.get("years_experience")
+    if total is not None:
+        total = int(total)
+        years = total // 12
+        months = total % 12
+    elif years is not None:
+        years = int(years)
+        months = int(months or 0)
+        total = years * 12 + months
     else:
-        primary = role or company or ""
-    years = resume.years_experience
-    if years is None and profile is not None:
-        years = profile.years_experience
-    domain = resume.domain or (profile.domain if profile is not None else None)
-    meta_parts: List[str] = []
-    if years is not None:
-        meta_parts.append(f"{years} years")
-    if domain:
-        meta_parts.append(str(domain))
-    return primary, " · ".join(meta_parts)
+        months = None
+    return {
+        "years_experience": years,
+        "experience_months": months,
+        "experience_total_months": total,
+    }
 
 
 async def _extract_upload_text(file: UploadFile) -> str:
@@ -72,38 +131,13 @@ async def _extract_upload_text(file: UploadFile) -> str:
         return content_bytes.decode("latin-1")
 
 
-async def persist_resume_pipeline(
-    parsed_dict: Dict[str, Any],
+async def _attach_chunks_and_embeddings(
     db: AsyncSession,
-    *,
-    source_label: str = "Resume",
-) -> Dict[str, Any]:
-    """Save resume JSON, current candidate profile, chunks, and embeddings."""
-    parsed_dict = normalize_resume_data(parsed_dict)
-    profile_json = build_validated_profile(parsed_dict)
-    candidate_name = (profile_json.get("name") or "Candidate").strip()
-    candidate_row, version_number, code = await resolve_candidate_for_ingest(db, parsed_dict)
-
-    resume_record = Resume(
-        candidate_id=candidate_row.id,
-        version_number=version_number,
-        resume_code=code,
-        source_label=(source_label or "Resume").strip()[:120],
-        headline=parsed_dict.get("headline"),
-        name=candidate_name,
-        raw_parsed=parsed_dict,
-    )
-    db.add(resume_record)
-    await db.flush()
-
-    profile = await upsert_candidate_profile(
-        db=db,
-        resume=resume_record,
-        parsed=parsed_dict,
-        status="approved",
-    )
-
-    # Chunk from validated profile JSON (existing resume_chunks table)
+    resume_record: Resume,
+    parsed_dict: Dict[str, Any],
+    profile: Any,
+) -> int:
+    candidate_name = (parsed_dict.get("name") or resume_record.name or "Candidate").strip()
     chunk_source = dict(profile.profile_json or parsed_dict or {})
     if not chunk_source.get("certifications"):
         chunk_source["certifications"] = parsed_dict.get("certifications") or []
@@ -115,13 +149,7 @@ async def persist_resume_pipeline(
                 chunk_text=f"Professional Summary: Candidate {candidate_name}",
             )
         ]
-
     chunk_texts = [c.chunk_text for c in chunks]
-    logger.info(
-        "Batch embedding %s chunks for candidate '%s' with RETRIEVAL_DOCUMENT",
-        len(chunk_texts),
-        candidate_name,
-    )
     embeddings = await asyncio.to_thread(
         embed_batch,
         chunk_texts,
@@ -129,12 +157,10 @@ async def persist_resume_pipeline(
         768,
         "RETRIEVAL_DOCUMENT",
     )
-
     if len(embeddings) != len(chunks):
         raise RuntimeError(
             f"Embedding count mismatch: {len(embeddings)} vectors for {len(chunks)} chunks."
         )
-
     chunk_records = [
         ResumeChunk(
             resume_id=resume_record.id,
@@ -145,6 +171,58 @@ async def persist_resume_pipeline(
         for chunk_item, emb in zip(chunks, embeddings)
     ]
     db.add_all(chunk_records)
+    return len(chunk_records)
+
+
+async def persist_resume_pipeline(
+    parsed_dict: Dict[str, Any],
+    db: AsyncSession,
+    *,
+    source_label: str = "Resume",
+) -> Dict[str, Any]:
+    """Save resume JSON, current candidate profile, chunks, and embeddings."""
+    if parsed_dict.get("raw_text"):
+        parsed_dict = normalize_resume_data(parsed_dict, raw_text=parsed_dict.get("raw_text"))
+    else:
+        parsed_dict = normalize_resume_data(parsed_dict)
+    label_from_payload = str(parsed_dict.pop("source_label", "") or "").strip()
+    effective_label = (label_from_payload or source_label or "Resume").strip()[:120]
+    requested_cid = parsed_dict.pop("candidateId", None) or parsed_dict.pop("candidate_id", None)
+    requested_ver = parsed_dict.pop("resumeVersion", None)
+    profile_json = build_validated_profile(parsed_dict)
+    candidate_name = (profile_json.get("name") or "Candidate").strip()
+    try:
+        candidate_row, version_number, code = await resolve_candidate_for_ingest(
+            db,
+            parsed_dict,
+            requested_candidate_id=requested_cid,
+            requested_version=int(requested_ver) if requested_ver is not None else None,
+        )
+    except CandidateIngestError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    resume_record = Resume(
+        candidate_id=candidate_row.id,
+        version_number=version_number,
+        resume_code=code,
+        source_label=effective_label,
+        headline=parsed_dict.get("headline"),
+        name=candidate_name,
+        raw_parsed=parsed_dict,
+    )
+    db.add(resume_record)
+    await db.flush()
+    if not candidate_row.scoring_resume_id:
+        candidate_row.scoring_resume_id = resume_record.id
+
+    profile = await upsert_candidate_profile(
+        db=db,
+        resume=resume_record,
+        parsed=parsed_dict,
+        status="approved",
+    )
+
+    chunks_count = await _attach_chunks_and_embeddings(db, resume_record, parsed_dict, profile)
     await db.commit()
     await db.refresh(resume_record)
     await db.refresh(profile)
@@ -161,8 +239,8 @@ async def persist_resume_pipeline(
         "candidate_key": profile.candidate_key,
         "is_current": profile.is_current,
         "profile_status": profile.status,
-        "chunks_count": len(chunk_records),
-        "embeddings_generated": len(chunk_records),
+        "chunks_count": chunks_count,
+        "embeddings_generated": chunks_count,
         "chunks": [
             {"chunk_type": c.chunk_type, "chunk_text": c.chunk_text}
             for c in chunks
@@ -191,6 +269,7 @@ async def parse_resume_file(
             "status": "parsed",
             "saved": False,
             "file_name": file.filename,
+            "raw_text": raw_text,
             "data": structured,
             "profile": profile,
         }
@@ -273,6 +352,7 @@ async def parse_resume_endpoint(
         return {
             "status": "parsed",
             "saved": False,
+            "raw_text": raw_text,
             "data": structured,
             "profile": build_validated_profile(structured),
         }
@@ -284,18 +364,62 @@ async def parse_resume_endpoint(
 
 
 @router.get(
-    "/resumes",
+    "/candidates/next-id",
     response_model=Dict[str, Any],
-    summary="List saved resumes and their current candidate profiles",
+    summary="Preview next candidate id and first resume code",
 )
-async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+async def preview_next_candidate(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    candidate_id = await next_candidate_id(db)
+    return {
+        "candidateId": candidate_id,
+        "resumeVersion": 1,
+        "resumeCode": resume_code(candidate_id, 1),
+    }
+
+
+@router.get(
+    "/candidates/check",
+    response_model=Dict[str, Any],
+    summary="Check candidate id and resume version availability",
+)
+async def check_candidate_id(
+    candidate_id: str,
+    resume_version: Optional[int] = None,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    normalized = normalize_candidate_id(candidate_id)
+    valid = is_valid_candidate_id(normalized) if normalized else False
+    exists = False
+    version = 1
+    version_available = False
+    code = None
+    if valid:
+        exists = await candidate_id_exists(db, normalized)
+        if resume_version is not None:
+            version = max(1, int(resume_version))
+        elif exists:
+            version = await next_resume_version(db, normalized)
+        else:
+            version = 1
+        code = resume_code(normalized, version)
+        version_available = not await resume_version_exists(db, normalized, version)
+    return {
+        "candidateId": normalized,
+        "valid": valid,
+        "exists": exists,
+        "resumeVersion": version,
+        "resumeCode": code,
+        "versionAvailable": version_available,
+    }
+
+
+async def _list_candidate_versions(db: AsyncSession) -> List[Dict[str, Any]]:
     result = await db.execute(select(Resume).order_by(Resume.created_at.desc()))
     resumes = result.scalars().all()
-    items = []
+    scoring_map = await scoring_resume_id_by_candidate(db)
+    resume_codes = {str(r.id): r.resume_code for r in resumes}
+    items: List[Dict[str, Any]] = []
     for resume in resumes:
-        chunk_count_res = await db.execute(
-            select(func.count(ResumeChunk.id)).where(ResumeChunk.resume_id == resume.id)
-        )
         embedded_res = await db.execute(
             select(func.count(ResumeChunk.id)).where(
                 ResumeChunk.resume_id == resume.id,
@@ -303,34 +427,57 @@ async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             )
         )
         current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
-        years = resume.years_experience
-        if years is None and current_profile is not None:
-            years = current_profile.years_experience
+        duration = _experience_duration_values(resume, current_profile)
         headline = resume.headline
         if not headline and resume.candidate is not None:
             headline = resume.candidate.headline
         if not headline and isinstance(resume.raw_parsed, dict):
             headline = resume.raw_parsed.get("headline")
         embedded_count = int(embedded_res.scalar() or 0)
-        exp_primary, exp_meta = _latest_experience(resume, current_profile)
+        domain = resume.domain or (current_profile.domain if current_profile else None)
+        target_role = _target_role_name(headline, resume, current_profile)
+        scoring_id = scoring_map.get(resume.candidate_id or "")
+        scoring_id_str = str(scoring_id) if scoring_id else None
         items.append({
             "id": str(resume.id),
             "candidateId": resume.candidate_id,
             "resumeCode": resume.resume_code,
             "resumeVersion": resume.version_number,
+            "scoringResumeId": scoring_id_str,
+            "scoringResumeCode": resume_codes.get(scoring_id_str or "") if scoring_id_str else None,
+            "isScoringVersion": scoring_id_str == str(resume.id) if scoring_id_str else False,
             "sourceLabel": resume.source_label or "Resume",
             "headline": headline,
-            "targetRoleHint": headline,
-            "workExperience": exp_primary or None,
-            "workExperienceMeta": exp_meta or None,
+            "targetRoleName": target_role or None,
             "name": resume.name,
-            "domain": resume.domain or (current_profile.domain if current_profile else None),
-            "years_experience": years,
+            "domain": domain,
+            **duration,
             "created_at": resume.created_at.isoformat() if resume.created_at else None,
             "ready": embedded_count > 0,
             "profile": current_profile.to_dict() if current_profile else None,
         })
-    return {"count": len(items), "resumes": items}
+    return items
+
+
+@router.get(
+    "/candidates",
+    response_model=Dict[str, Any],
+    summary="List saved candidate resume versions (library)",
+)
+async def list_candidates(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    items = await _list_candidate_versions(db)
+    return {"count": len(items), "candidates": items}
+
+
+@router.get(
+    "/resumes",
+    response_model=Dict[str, Any],
+    summary="List saved resume versions (alias of /candidates)",
+    include_in_schema=False,
+)
+async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    items = await _list_candidate_versions(db)
+    return {"count": len(items), "resumes": items, "candidates": items}
 
 
 @router.get(
@@ -402,13 +549,13 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
         "resumeVersion": resume.version_number,
         "sourceLabel": resume.source_label,
         "headline": resume.headline,
+        "targetRoleName": _target_role_name(resume.headline, resume, current_profile) or None,
         "name": resume.name,
         "domain": resume.domain or (current_profile.domain if current_profile else None),
-        "years_experience": resume.years_experience
-        if resume.years_experience is not None
-        else (current_profile.years_experience if current_profile else normalized.get("years_experience")),
+        **_experience_duration_values(resume, current_profile),
         "created_at": resume.created_at.isoformat() if resume.created_at else None,
         "raw_parsed": normalized,
+        "sourceRawText": (normalized.get("raw_text") if isinstance(normalized, dict) else None) or "",
         "profile": profile_dict,
         "chunks_count": len(chunks),
         "embeddings_count": sum(1 for c in chunks if c.embedding is not None),
@@ -421,4 +568,144 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
             }
             for c in chunks
         ],
+    }
+
+
+@router.put(
+    "/resumes/{resume_id}",
+    response_model=Dict[str, Any],
+    summary="Update a saved resume version, profile, and re-embed chunks",
+)
+async def update_resume(
+    resume_id: str,
+    payload: ResumeIngestPayload,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    res = await db.execute(select(Resume).where(Resume.id == resume_id))
+    resume = res.scalar_one_or_none()
+    if not resume:
+        raise HTTPException(status_code=404, detail="Candidate resume not found")
+    try:
+        parsed_dict = payload.model_dump(exclude_none=True)
+        parsed_dict.pop("candidateId", None)
+        parsed_dict.pop("candidate_id", None)
+        parsed_dict.pop("resumeVersion", None)
+        parsed_dict.pop("source_label", None)
+        if parsed_dict.get("raw_text"):
+            parsed_dict = normalize_resume_data(parsed_dict, raw_text=parsed_dict.get("raw_text"))
+        else:
+            parsed_dict = normalize_resume_data(parsed_dict)
+        profile_json = build_validated_profile(parsed_dict)
+        candidate_name = (profile_json.get("name") or "Candidate").strip()
+        resume.name = candidate_name
+        resume.headline = parsed_dict.get("headline")
+        resume.raw_parsed = parsed_dict
+        profile = await upsert_candidate_profile(db=db, resume=resume, parsed=parsed_dict, status="approved")
+        await db.execute(delete(ResumeChunk).where(ResumeChunk.resume_id == resume.id))
+        chunks_count = await _attach_chunks_and_embeddings(db, resume, parsed_dict, profile)
+        await db.commit()
+        await db.refresh(resume)
+        await db.refresh(profile)
+        return {
+            "status": "success",
+            "message": "Resume updated and re-embedded.",
+            "resume_id": str(resume.id),
+            "chunks_count": chunks_count,
+        }
+    except Exception as e:
+        await db.rollback()
+        logger.error("Failed to update resume: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update resume: {str(e)}",
+        )
+
+
+@router.patch(
+    "/candidates/{candidate_id}/scoring-resume",
+    response_model=Dict[str, Any],
+    summary="Choose which resume version is used for job matching",
+)
+async def set_scoring_resume(
+    candidate_id: str,
+    body: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    normalized = normalize_candidate_id(candidate_id)
+    if not is_valid_candidate_id(normalized):
+        raise HTTPException(status_code=400, detail="Use format HS-C-### (e.g. HS-C-007).")
+    resume_id = body.get("resume_id") or body.get("resumeId")
+    if not resume_id:
+        raise HTTPException(status_code=400, detail="resume_id is required.")
+
+    candidate = await db.get(Candidate, normalized)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found.")
+
+    res = await db.execute(
+        select(Resume).where(Resume.id == resume_id, Resume.candidate_id == normalized)
+    )
+    resume = res.scalar_one_or_none()
+    if not resume:
+        raise HTTPException(status_code=400, detail="Resume does not belong to this candidate.")
+
+    candidate.scoring_resume_id = resume.id
+    await db.commit()
+    return {
+        "candidateId": normalized,
+        "scoringResumeId": str(resume.id),
+        "scoringResumeCode": resume.resume_code,
+    }
+
+
+@router.delete(
+    "/resumes/{resume_id}",
+    response_model=Dict[str, Any],
+    summary="Delete one resume version (chunks and profiles cascade)",
+)
+async def delete_resume_version(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    res = await db.execute(select(Resume).where(Resume.id == resume_id))
+    resume = res.scalar_one_or_none()
+    if not resume:
+        raise HTTPException(status_code=404, detail="Candidate resume not found.")
+
+    candidate_id = resume.candidate_id
+    code = resume.resume_code
+    if candidate_id:
+        await reassign_scoring_after_resume_delete(db, candidate_id, resume.id)
+    await db.execute(delete(ResumeChunk).where(ResumeChunk.resume_id == resume.id))
+    await db.execute(delete(CandidateProfile).where(CandidateProfile.resume_id == resume.id))
+    await db.execute(delete(Resume).where(Resume.id == resume.id))
+    await db.commit()
+    return {"status": "deleted", "resume_id": resume_id, "resume_code": code, "candidate_id": candidate_id}
+
+
+@router.delete(
+    "/candidates/{candidate_id}",
+    response_model=Dict[str, Any],
+    summary="Delete a candidate and every resume version",
+)
+async def delete_candidate_profile(
+    candidate_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    normalized = normalize_candidate_id(candidate_id)
+    if not is_valid_candidate_id(normalized):
+        raise HTTPException(status_code=400, detail="Use format HS-C-### (e.g. HS-C-007).")
+    candidate = await db.get(Candidate, normalized)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found.")
+
+    res = await db.execute(select(Resume).where(Resume.candidate_id == normalized))
+    resumes = list(res.scalars().all())
+    for resume in resumes:
+        await db.execute(delete(ResumeChunk).where(ResumeChunk.resume_id == resume.id))
+        await db.execute(delete(CandidateProfile).where(CandidateProfile.resume_id == resume.id))
+    await db.execute(delete(Resume).where(Resume.candidate_id == normalized))
+    await db.execute(delete(Candidate).where(Candidate.id == normalized))
+    await db.commit()
+    return {
+        "status": "deleted",
+        "candidate_id": normalized,
+        "versions_removed": len(resumes),
     }

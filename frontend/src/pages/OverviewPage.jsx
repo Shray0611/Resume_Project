@@ -4,7 +4,7 @@ import { Briefcase, FileText, Layers, UserCheck } from 'lucide-react';
 import { getDashboard } from '../api/client';
 
 const CARDS = [
-  { key: 'resumes', label: 'Saved resumes', icon: FileText },
+  { key: 'resumes', label: 'Resume versions', icon: FileText },
   { key: 'current_profiles', label: 'Current profiles', icon: UserCheck },
   { key: 'jds', label: 'Job descriptions', icon: Briefcase },
   { key: 'chunks_with_embeddings', label: 'Embedded chunks', icon: Layers },
@@ -72,10 +72,10 @@ export default function OverviewPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Link
-          to="/resumes"
+          to="/candidates/new"
           className="text-left bg-indigo-600 text-white rounded-2xl p-5 hover:bg-indigo-700 transition block"
         >
-          <p className="font-semibold">Upload a resume</p>
+          <p className="font-semibold">Add candidate version</p>
           <p className="text-indigo-100 text-sm mt-1">Parse, review, and save a candidate profile.</p>
         </Link>
         <Link
@@ -86,11 +86,11 @@ export default function OverviewPage() {
           <p className="text-slate-500 text-sm mt-1">Parse a JD, review requirements, and save as version 1.</p>
         </Link>
         <Link
-          to="/matching"
+          to="/roles"
           className="text-left bg-white border border-slate-200 rounded-2xl p-5 hover:border-indigo-300 transition block"
         >
-          <p className="font-semibold text-slate-800">Run matching</p>
-          <p className="text-slate-500 text-sm mt-1">Rank every saved candidate against a JD.</p>
+          <p className="font-semibold text-slate-800">Match candidates</p>
+          <p className="text-slate-500 text-sm mt-1">Open a role and run saved vector matches plus shortlist.</p>
         </Link>
       </div>
     </div>

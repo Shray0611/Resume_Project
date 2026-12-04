@@ -1,4 +1,4 @@
-import { placeLabel, yearsLabel } from './formatProfile';
+import { placeLabel } from './formatProfile';
 
 /** Open unless the role (or JD) status is explicitly closed. */
 export function isRoleOpen(job) {
@@ -24,8 +24,6 @@ export function jdCode(job) {
 }
 
 export function roleSummaryLine(job) {
-  const yrs = yearsLabel(job.minExperience, job.maxExperience, job.yoe);
   const loc = placeLabel(job.location) || job.workLocation || '';
-  const parts = [yrs, loc, job.domain].filter(Boolean);
-  return parts.join(' · ') || '—';
+  return loc || '—';
 }

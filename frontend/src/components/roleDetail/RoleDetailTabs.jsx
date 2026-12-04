@@ -2,21 +2,29 @@ import React from 'react';
 import { FileText, Sparkles, Users } from 'lucide-react';
 import { cn } from '../ui';
 
-const TABS = [
-  { id: 'matches', label: 'Matches', icon: Sparkles, staticCount: '—' },
-  { id: 'shortlist', label: 'Shortlist', icon: Users, staticCount: '—' },
+const TAB_META = [
+  { id: 'matches', label: 'Matches', icon: Sparkles, countKey: 'matchCount' },
+  { id: 'shortlist', label: 'Shortlist', icon: Users, countKey: 'shortlistCount' },
   { id: 'details', label: 'Details', icon: FileText },
 ];
 
-export default function RoleDetailTabs({ active, onChange }) {
+function formatCount(value) {
+  if (value === null || value === undefined) return '—';
+  return String(value);
+}
+
+export default function RoleDetailTabs({ active, onChange, matchCount, shortlistCount }) {
+  const counts = { matchCount, shortlistCount };
+
   return (
     <nav
       className="inline-flex flex-wrap items-center gap-1 rounded-2xl border border-border bg-gray-100 p-1"
       aria-label="Role sections"
     >
-      {TABS.map((tab) => {
+      {TAB_META.map((tab) => {
         const Icon = tab.icon;
         const isActive = active === tab.id;
+        const count = tab.countKey ? counts[tab.countKey] : null;
         return (
           <button
             key={tab.id}
@@ -31,8 +39,8 @@ export default function RoleDetailTabs({ active, onChange }) {
           >
             <Icon className="size-3.5 shrink-0" />
             {tab.label}
-            {tab.staticCount != null && (
-              <span className="font-mono text-[10px] text-muted-foreground tnum">{tab.staticCount}</span>
+            {tab.countKey != null && (
+              <span className="font-mono text-[10px] text-muted-foreground tnum">{formatCount(count)}</span>
             )}
           </button>
         );

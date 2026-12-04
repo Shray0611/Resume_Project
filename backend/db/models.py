@@ -80,6 +80,11 @@ class Role(Base):
     company_type = Column(String(32), default="Client", nullable=False)
     hiring_contact = Column(JSONB, nullable=True)
     status = Column(String(50), default="open", nullable=False)
+    scoring_jd_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("jds.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -87,7 +92,18 @@ class Role(Base):
         nullable=False,
     )
 
-    jds = relationship("JD", back_populates="role", lazy="selectin")
+    jds = relationship(
+        "JD",
+        back_populates="role",
+        foreign_keys="JD.role_id",
+        lazy="selectin",
+    )
+    scoring_jd = relationship(
+        "JD",
+        foreign_keys=[scoring_jd_id],
+        uselist=False,
+        lazy="selectin",
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -97,6 +113,7 @@ class Role(Base):
             "companyType": self.company_type,
             "hiringContact": self.hiring_contact if isinstance(self.hiring_contact, dict) else None,
             "status": self.status,
+            "scoringJdId": str(self.scoring_jd_id) if self.scoring_jd_id else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -135,7 +152,9 @@ class JD(Base):
     employment_type = Column(String(100), nullable=True)
     yoe = Column(String(100), nullable=True)
     min_experience = Column(Integer, nullable=True)
+    min_experience_months = Column(Integer, default=0, nullable=False)
     max_experience = Column(Integer, nullable=True)
+    max_experience_months = Column(Integer, default=0, nullable=False)
     country_code = Column(String(2), ForeignKey("countries.code", ondelete="SET NULL"), nullable=True)
     state_code = Column(String(16), ForeignKey("states.code", ondelete="SET NULL"), nullable=True)
     city_code = Column(String(32), ForeignKey("cities.code", ondelete="SET NULL"), nullable=True)
@@ -154,13 +173,19 @@ class JD(Base):
         nullable=False,
     )
     raw_payload = Column(JSONB, nullable=True)
+    match_similarity_bar = Column(Integer, default=50, nullable=False)
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
 
-    role = relationship("Role", back_populates="jds", lazy="selectin")
+    role = relationship(
+        "Role",
+        back_populates="jds",
+        foreign_keys=[role_id],
+        lazy="selectin",
+    )
     requirements_rel = relationship(
         "JDRequirement",
         back_populates="jd",
@@ -267,6 +292,11 @@ class Candidate(Base):
     candidate_key = Column(String(500), unique=True, nullable=False)
     display_name = Column(String(300), nullable=False)
     headline = Column(Text, nullable=True)
+    scoring_resume_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("resumes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -274,13 +304,25 @@ class Candidate(Base):
         nullable=False,
     )
 
-    resumes = relationship("Resume", back_populates="candidate", lazy="selectin")
+    resumes = relationship(
+        "Resume",
+        back_populates="candidate",
+        foreign_keys="Resume.candidate_id",
+        lazy="selectin",
+    )
+    scoring_resume = relationship(
+        "Resume",
+        foreign_keys=[scoring_resume_id],
+        uselist=False,
+        lazy="selectin",
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "candidateId": self.id,
             "displayName": self.display_name,
             "headline": self.headline,
+            "scoringResumeId": str(self.scoring_resume_id) if self.scoring_resume_id else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -304,6 +346,9 @@ class Resume(Base):
     name = Column(String(300), nullable=False)
     domain = Column(String(50), nullable=True)
     years_experience = Column(Integer, nullable=True)
+    experience_months = Column(Integer, default=0, nullable=False)
+    experience_total_months = Column(Integer, nullable=True)
+    match_similarity_bar = Column(Integer, default=50, nullable=False)
     raw_parsed = Column(JSONB, nullable=True)
     created_at = Column(
         DateTime(timezone=True),
@@ -311,7 +356,12 @@ class Resume(Base):
         nullable=False,
     )
 
-    candidate = relationship("Candidate", back_populates="resumes", lazy="selectin")
+    candidate = relationship(
+        "Candidate",
+        back_populates="resumes",
+        foreign_keys=[candidate_id],
+        lazy="selectin",
+    )
     chunks = relationship(
         "ResumeChunk", back_populates="resume", cascade="all, delete-orphan"
     )
@@ -337,6 +387,8 @@ class Resume(Base):
             "name": self.name,
             "domain": self.domain,
             "years_experience": self.years_experience,
+            "experience_months": self.experience_months or 0,
+            "experience_total_months": self.experience_total_months,
             "raw_parsed": self.raw_parsed,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "profile": current_profile.to_dict() if current_profile else None,
@@ -382,6 +434,101 @@ class ResumeChunk(Base):
         return f"<ResumeChunk {self.chunk_type!r}: {self.chunk_text[:40]!r}>"
 
 
+# ── 4b. Persisted JD ↔ resume matches (vector gate; shortlist) ──
+class JdResumeMatch(Base):
+    """Saved match for one JD version and one resume version."""
+
+    __tablename__ = "jd_resume_matches"
+    __table_args__ = (UniqueConstraint("jd_id", "resume_id", name="ux_jd_resume_matches_pair"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    jd_id = Column(UUID(as_uuid=True), ForeignKey("jds.id", ondelete="CASCADE"), nullable=False)
+    resume_id = Column(UUID(as_uuid=True), ForeignKey("resumes.id", ondelete="CASCADE"), nullable=False)
+    candidate_id = Column(String(16), nullable=True)
+    similarity_percentage = Column(Float, nullable=False)
+    rank = Column(Integer, nullable=False, default=0)
+    shortlisted = Column(Boolean, default=False, nullable=False)
+    llm_score = Column(Float, nullable=True)
+    llm_breakdown = Column(JSONB, nullable=True)
+    llm_scored_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=text("NOW()"),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "jdId": str(self.jd_id),
+            "resumeId": str(self.resume_id),
+            "candidateId": self.candidate_id,
+            "similarityPercentage": self.similarity_percentage,
+            "rank": self.rank,
+            "shortlisted": self.shortlisted,
+            "origin": "role",
+            "llmScore": self.llm_score,
+            "llmBreakdown": self.llm_breakdown,
+            "llmScoredAt": self.llm_scored_at.isoformat() if self.llm_scored_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ResumeJdMatch(Base):
+    """Saved match from one resume version to one JD version. Separate from role→candidate matches."""
+
+    __tablename__ = "resume_jd_matches"
+    __table_args__ = (UniqueConstraint("resume_id", "jd_id", name="ux_resume_jd_matches_pair"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    resume_id = Column(UUID(as_uuid=True), ForeignKey("resumes.id", ondelete="CASCADE"), nullable=False)
+    jd_id = Column(UUID(as_uuid=True), ForeignKey("jds.id", ondelete="CASCADE"), nullable=False)
+    candidate_id = Column(String(16), nullable=True)
+    similarity_percentage = Column(Float, nullable=False)
+    rank = Column(Integer, nullable=False, default=0)
+    shortlisted = Column(Boolean, default=False, nullable=False)
+    llm_score = Column(Float, nullable=True)
+    llm_breakdown = Column(JSONB, nullable=True)
+    llm_scored_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=text("NOW()"),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "resumeId": str(self.resume_id),
+            "jdId": str(self.jd_id),
+            "candidateId": self.candidate_id,
+            "similarityPercentage": self.similarity_percentage,
+            "rank": self.rank,
+            "shortlisted": self.shortlisted,
+            "llmScore": self.llm_score,
+            "llmBreakdown": self.llm_breakdown,
+            "llmScoredAt": self.llm_scored_at.isoformat() if self.llm_scored_at else None,
+            "origin": "candidate",
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 # ── 5. Candidate Profiles ───────────────────────────────────
 class CandidateProfile(Base):
     """
@@ -412,12 +559,15 @@ class CandidateProfile(Base):
     full_name = Column(String(300), nullable=False)
     email = Column(String(300), nullable=True)
     phone = Column(String(100), nullable=True)
+    linkedin = Column(String(500), nullable=True)
     location = Column(String(300), nullable=True)
     country_code = Column(String(2), ForeignKey("countries.code", ondelete="SET NULL"), nullable=True)
     state_code = Column(String(16), ForeignKey("states.code", ondelete="SET NULL"), nullable=True)
     city_code = Column(String(32), ForeignKey("cities.code", ondelete="SET NULL"), nullable=True)
     domain = Column(String(50), nullable=True)
     years_experience = Column(Integer, nullable=True)
+    experience_months = Column(Integer, default=0, nullable=False)
+    experience_total_months = Column(Integer, nullable=True)
     status = Column(String(50), nullable=False, default="approved")
     is_current = Column(Boolean, nullable=False, default=True)
     professional_summary = Column(Text, nullable=True)
@@ -450,9 +600,12 @@ class CandidateProfile(Base):
             "full_name": self.full_name,
             "email": self.email,
             "phone": self.phone,
+            "linkedin": self.linkedin,
             "location": _profile_place(self),
             "domain": self.domain,
             "years_experience": self.years_experience,
+            "experience_months": self.experience_months or 0,
+            "experience_total_months": self.experience_total_months,
             "status": self.status,
             "is_current": self.is_current,
             "professional_summary": self.professional_summary or "",

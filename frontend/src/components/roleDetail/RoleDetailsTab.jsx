@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Building2, ChevronDown, FileText, History } from 'lucide-react';
-import RoleRequirementsSection from '../RoleRequirementsSection';
 import { formFromSaved } from '../../utils/jobForm';
 import { composeJdDisplayText } from '../../utils/jdDisplay';
 import { jdCode, roleVersion } from '../../utils/roleHelpers';
@@ -35,8 +34,6 @@ export default function RoleDetailsTab({ job, versions = [] }) {
   const contactEmail =
     (form.contactEmail || form.hiringContact?.email || job.contactEmail || '').trim() || '—';
   const companyType = (form.companyType || 'Client').toUpperCase();
-
-  const noop = () => {};
 
   return (
     <div className="space-y-4">
@@ -92,11 +89,8 @@ export default function RoleDetailsTab({ job, versions = [] }) {
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_min(380px,36%)]">
-        <RoleRequirementsSection form={form} setField={noop} patchFields={noop} readOnly />
-
-        <div className="space-y-4">
-          <DetailCard
+      <div className="grid gap-4 lg:grid-cols-2">
+        <DetailCard
             title="Job description"
             badge={
               <span className="font-mono text-[10px] font-normal text-muted-foreground tnum">{jdCode(job)}</span>
@@ -118,7 +112,7 @@ export default function RoleDetailsTab({ job, versions = [] }) {
             ) : null}
           </DetailCard>
 
-          <DetailCard
+        <DetailCard
             title="Version history"
             icon={<History className="size-4 text-muted-foreground" />}
             action={
@@ -156,7 +150,6 @@ export default function RoleDetailsTab({ job, versions = [] }) {
               })}
             </ul>
           </DetailCard>
-        </div>
       </div>
     </div>
   );

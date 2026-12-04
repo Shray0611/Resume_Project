@@ -88,7 +88,6 @@ export default function RoleEditPage() {
   };
 
   const handleFile = async (file) => {
-    setJdTab('Upload file');
     setParsing(true);
     setError('');
     try {

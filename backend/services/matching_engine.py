@@ -31,10 +31,10 @@ from db.models import CandidateProfile, JD, JDRequirement, Resume
 from services.candidate_filters import (
     canonical_domain,
     domains_match,
-    experience_bounds,
+    experience_rejection,
     infer_domain,
-    years_from_experience,
-    years_rejection,
+    job_requirement_total_months,
+    resolve_experience_total_months,
 )
 from services.llm_match import (
     EVIDENCE_PACKET_LIMIT,
@@ -178,6 +178,7 @@ async def calculate_match(
     resume_id: UUID | str,
     db: AsyncSession,
     min_similarity: float | None = None,
+    perspective: str = "candidate_for_role",
 ) -> Dict[str, Any]:
     bar = clamp_min_similarity(min_similarity)
 
@@ -273,7 +274,7 @@ async def calculate_match(
         user_prompt = build_user_prompt(prepared, flags, packet)
 
         def _judge() -> Dict[str, Any]:
-            return request_judgement(user_prompt)
+            return request_judgement(user_prompt, perspective=perspective)
 
         model_json = await asyncio.to_thread(_judge)
     else:
@@ -322,19 +323,34 @@ def _resume_facts(resume: Resume) -> Dict[str, Any]:
         skills = profile.skills if profile and isinstance(profile.skills, list) else parsed.get("skills") or []
         roles = " ".join(str((job or {}).get("role") or "") for job in (experience or []) if isinstance(job, dict))
         domain = infer_domain(f"{roles} {' '.join(str(skill) for skill in skills)}")
-    years = None
-    if profile and profile.years_experience is not None:
-        years = int(profile.years_experience)
-    elif resume.years_experience is not None:
-        years = int(resume.years_experience)
+    total_months = None
+    if profile and profile.experience_total_months is not None:
+        total_months = int(profile.experience_total_months)
+    elif resume.experience_total_months is not None:
+        total_months = int(resume.experience_total_months)
     else:
-        years = years_from_experience(experience)
+        total_months = resolve_experience_total_months(
+            {
+                "years_experience": (profile.years_experience if profile else None)
+                or resume.years_experience
+                or parsed.get("years_experience"),
+                "experience_months": (profile.experience_months if profile else None)
+                or resume.experience_months
+                or parsed.get("experience_months"),
+                "experience_total_months": parsed.get("experience_total_months"),
+            },
+            experience,
+        )
+    years = total_months // 12 if total_months is not None else None
+    months = total_months % 12 if total_months is not None else None
     return {
         "resume_id": str(resume.id),
         "candidate_name": (profile.full_name if profile else None) or resume.name,
         "candidate_email": profile.email if profile else None,
         "domain": domain,
         "years_experience": years,
+        "experience_months": months,
+        "experience_total_months": total_months,
     }
 
 
@@ -344,14 +360,26 @@ def _job_facts(jd: JD) -> Dict[str, Any]:
     if domain is None:
         requirement_text = " ".join(item.text or "" for item in (jd.requirements_rel or []))
         domain = infer_domain(f"{jd.title or ''} {jd.job_category or ''} {requirement_text}")
+    floor_m, ceiling_m = job_requirement_total_months(
+        jd.min_experience,
+        jd.min_experience_months,
+        jd.max_experience,
+        jd.max_experience_months,
+        jd.yoe,
+    )
     floor = jd.min_experience
     ceiling = jd.max_experience
-    low, high = experience_bounds(jd.yoe)
-    if floor is None:
-        floor = low
-    if ceiling is None:
-        ceiling = high
-    return {"domain": domain, "min_years": floor, "max_years": ceiling}
+    if floor is None and floor_m is not None:
+        floor = floor_m // 12
+    if ceiling is None and ceiling_m is not None:
+        ceiling = ceiling_m // 12
+    return {
+        "domain": domain,
+        "min_years": floor,
+        "max_years": ceiling,
+        "min_total_months": floor_m,
+        "max_total_months": ceiling_m,
+    }
 
 
 async def _similarity_by_resume(db: AsyncSession, jd_id: UUID | str) -> Dict[str, float]:
@@ -395,15 +423,24 @@ async def rank_candidates_for_jd(
     if not jd:
         raise ValueError(f"Job Description with id '{jd_id}' not found.")
 
+    from services.scoring_versions import scoring_resume_id_by_candidate
+
     facts = _job_facts(jd)
-    resumes = (await db.execute(select(Resume).order_by(Resume.created_at.desc()))).scalars().all()
+    all_resumes = (await db.execute(select(Resume).order_by(Resume.created_at.desc()))).scalars().all()
+    scoring_by_candidate = await scoring_resume_id_by_candidate(db)
+    scoring_resume_ids = {str(v) for v in scoring_by_candidate.values()}
+    resumes = [r for r in all_resumes if str(r.id) in scoring_resume_ids]
     closeness = await _similarity_by_resume(db, jd.id)
     kept: List[Dict[str, Any]] = []
     filtered_out: List[Dict[str, Any]] = []
     for resume in resumes:
         row = _resume_facts(resume)
-        years = row["years_experience"]
-        reason = years_rejection(years, facts["min_years"], facts["max_years"])
+        total_months = row.get("experience_total_months")
+        reason = experience_rejection(
+            total_months,
+            facts["min_total_months"],
+            facts["max_total_months"],
+        )
         if reason:
             filtered_out.append({**row, "reason": reason})
             continue
@@ -449,13 +486,17 @@ async def rank_jds_for_candidate(
     if not resume:
         raise ValueError(f"Resume with id '{resume_id}' not found.")
 
+    from services.scoring_versions import scoring_jd_id_by_role
+
     candidate = _resume_facts(resume)
-    jds = (await db.execute(select(JD).order_by(JD.created_at.desc()))).scalars().all()
+    all_jds = (await db.execute(select(JD).order_by(JD.created_at.desc()))).scalars().all()
+    scoring_by_role = await scoring_jd_id_by_role(db)
+    scoring_jd_ids = {str(v) for v in scoring_by_role.values()}
+    jds = [j for j in all_jds if str(j.id) in scoring_jd_ids]
     kept: List[Dict[str, Any]] = []
     filtered_out: List[Dict[str, Any]] = []
     for jd in jds:
         facts = _job_facts(jd)
-        years = candidate["years_experience"]
         label = {
             "jd_id": str(jd.id),
             "job_title": jd.title,
@@ -464,7 +505,11 @@ async def rank_jds_for_candidate(
             "min_years": facts["min_years"],
             "max_years": facts["max_years"],
         }
-        reason = years_rejection(years, facts["min_years"], facts["max_years"])
+        reason = experience_rejection(
+            candidate.get("experience_total_months"),
+            facts["min_total_months"],
+            facts["max_total_months"],
+        )
         if reason:
             filtered_out.append({**label, "reason": reason})
             continue
@@ -491,7 +536,7 @@ async def rank_jds_for_candidate(
         "candidate_email": candidate["candidate_email"],
         "domain": candidate["domain"],
         "years_experience": candidate["years_experience"],
-        "jobs_evaluated": len(jds),
+        "jobs_evaluated": len(all_jds),
         "kept_count": len(kept),
         "passed_count": len(kept),
         "rankings": kept,

@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { Briefcase, FileText, GitCompare, LayoutDashboard, Moon, Sun } from 'lucide-react';
+import { Briefcase, LayoutDashboard, Moon, Sun, Users } from 'lucide-react';
 import { cn } from './ui';
 
 const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/resumes', label: 'Resumes', icon: FileText },
+  { to: '/candidates', label: 'Candidates', icon: Users },
   { to: '/roles', label: 'Roles', icon: Briefcase },
-  { to: '/matching', label: 'Matching', icon: GitCompare },
 ];
 
 export default function Layout({ children }) {

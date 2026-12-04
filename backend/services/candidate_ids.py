@@ -63,3 +63,21 @@ async def next_resume_version(db: AsyncSession, candidate_id: str) -> int:
         {"cid": candidate_id},
     )
     return int(result.scalar_one())
+
+
+async def resume_version_exists(
+    db: AsyncSession,
+    candidate_id: str,
+    version_number: int,
+) -> bool:
+    row = await db.execute(
+        text(
+            """
+            SELECT 1 FROM resumes
+            WHERE candidate_id = :cid AND version_number = :ver
+            LIMIT 1
+            """
+        ),
+        {"cid": candidate_id, "ver": int(version_number)},
+    )
+    return row.scalar() is not None

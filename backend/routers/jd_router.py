@@ -20,6 +20,10 @@ from services.embedding import embed_batch
 from services.geo_phone import nest_location, place_label
 from services.llm_parser import parse_jd, extract_text_from_pdf, normalize_jd_data
 from services.places import remember_place
+from services.scoring_versions import (
+    reassign_scoring_after_jd_delete,
+    scoring_jd_id_by_role,
+)
 from services.role_ids import (
     is_valid_role_id,
     jd_code,
@@ -108,7 +112,9 @@ def _apply_jd_fields(
     jd.employment_type = payload.employmentType
     jd.yoe = payload.yoe or None
     jd.min_experience = payload.minYears
+    jd.min_experience_months = int(payload.minExperienceMonths or 0)
     jd.max_experience = payload.maxYears
+    jd.max_experience_months = int(payload.maxExperienceMonths or 0)
     jd.positions = payload.positions
     jd.h1b_sponsorship = payload.h1bSponsorship
     jd.visa_sponsored = payload.h1bSponsorship

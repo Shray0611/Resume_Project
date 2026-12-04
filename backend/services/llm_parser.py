@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 from groq import Groq
 import pypdf
 
-from services.candidate_filters import experience_bounds, years_from_experience
+from services.candidate_filters import apply_experience_duration_fields, experience_bounds
 from services.geo_phone import nest_location, parse_period, place_label, with_extension
 
 load_dotenv()
@@ -85,6 +85,7 @@ Return a JSON object with this exact structure:
   "contact": {{
     "phone": null,
     "email": "Email address or empty string",
+    "linkedin": "LinkedIn URL or username/path if present, else empty string",
     "location": {{"country": null, "state": null, "city": null}}
   }},
   "professional_summary": "3-6 sentence professional summary grounded only in the resume. Cover seniority, domain, strongest skills, and notable outcomes. If the resume already has a summary, rewrite it cleanly without adding new facts.",
@@ -136,7 +137,7 @@ Return a JSON object with this exact structure:
     }}
   ],
   "domain": "Technical",
-  "headline": "Senior Product Manager · payments & fintech · 8 years"
+  "headline": "Senior Product Manager"
 }}
 
 Rules:
@@ -151,9 +152,10 @@ Rules:
 9. Do not invent facts, dates, employers, or credentials. If unknown, use an empty string, null, or empty array.
 9a. contact.phone is the number printed on the resume, or null when there is no phone. Include a calling code only when that code is printed on the resume. Do not add +91, +1, or any other code. Do not add a separate extension field.
 9b. contact.location is an object with country, state, and city. Each part is null unless that part is written on the resume. Do not guess a place from a school, an employer, a phone area code, or from this prompt.
+9d. contact.linkedin is the LinkedIn profile URL or linkedin.com/in/… path from the resume only. Empty string if absent.
 9c. experience.period and education.period are objects with start_date and end_date. Use Present when the role is current. Use null when a side is missing. Dates look like 2021-01 or 2020.
 10. Also include "summary" as an exact copy of professional_summary for compatibility.
-11. "headline" is one recruiter-facing line from the resume only: the current or most recent job title, then 1-3 domain or industry keywords from experience, then years of experience when you can infer them. Separate parts with middle dots (·). Do not invent employers or titles.
+11. "headline" is only the current or most recent job title from the resume (no domain keywords, no years, no employers). Do not invent titles.
 12. Only return valid JSON."""
 
 
@@ -700,6 +702,8 @@ def build_validated_profile(data: Dict[str, Any]) -> Dict[str, Any]:
         "professional_summary": normalized["professional_summary"],
         "summary": normalized["professional_summary"],
         "years_experience": normalized.get("years_experience"),
+        "experience_months": normalized.get("experience_months"),
+        "experience_total_months": normalized.get("experience_total_months"),
         "experience": normalized["experience"],
         "skills": normalized["skills"],
         "education": normalized["education"],
@@ -717,13 +721,14 @@ def reshape_saved_resume(data: Dict[str, Any]) -> Dict[str, Any]:
     out["contact"] = {
         "phone": with_extension(contact.get("phone") or out.get("phone"), place.get("country")),
         "email": str(contact.get("email") or out.get("email") or "").strip(),
+        "linkedin": str(contact.get("linkedin") or out.get("linkedin") or "").strip(),
         "location": place,
     }
     out["experience"] = _normalize_experience(
         out.get("experience") or out.get("work_experience") or []
     )
     out["education"] = _normalize_education(out.get("education") or [])
-    out["years_experience"] = years_from_experience(out["experience"])
+    apply_experience_duration_fields(out, experience=out["experience"])
     return out
 
 
@@ -753,6 +758,7 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
     out["contact"] = {
         "phone": with_extension(contact.get("phone") or out.get("phone"), place.get("country")),
         "email": str(contact.get("email") or out.get("email") or "").strip(),
+        "linkedin": str(contact.get("linkedin") or out.get("linkedin") or "").strip(),
         "location": place,
     }
 
@@ -780,7 +786,12 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
         out.get("experience") or out.get("work_experience") or out.get("employment_history") or []
     )
     out["education"] = _normalize_education(out.get("education") or [])
-    out["years_experience"] = years_from_experience(out["experience"])
+    apply_experience_duration_fields(out, experience=out["experience"])
+
+    if raw_text is not None and str(raw_text).strip():
+        out["raw_text"] = str(raw_text).strip()
+    elif data.get("raw_text"):
+        out["raw_text"] = str(data.get("raw_text")).strip()
 
     awards_raw = out.get("achievements_and_awards")
     if not awards_raw:
@@ -817,26 +828,15 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
 def _resume_headline(data: Dict[str, Any]) -> str:
     explicit = str(data.get("headline") or "").strip()
     if explicit:
-        return explicit
+        return explicit.split("·")[0].strip() or explicit
     experience = data.get("experience") if isinstance(data.get("experience"), list) else []
-    role = ""
     for job in experience:
         if not isinstance(job, dict):
             continue
         title = str(job.get("role") or "").strip()
         if title:
-            role = title
-            break
-    domain = _canonical_domain(data.get("domain"))
-    years = data.get("years_experience")
-    parts = []
-    if role:
-        parts.append(role)
-    if domain:
-        parts.append(domain.lower())
-    if years is not None:
-        parts.append(f"{int(years)} years")
-    return " · ".join(parts) if parts else ""
+            return title
+    return ""
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -886,6 +886,16 @@ def _optional_year(value: Any) -> Optional[int]:
         return None
 
 
+def _optional_month(value: Any) -> int:
+    if value is None or value == "":
+        return 0
+    try:
+        month = int(float(value))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(11, month))
+
+
 def _to_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
@@ -924,6 +934,8 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     explicit_max = _optional_year(out.get("maxYears"))
     out["minYears"] = low if low is not None else explicit_min
     out["maxYears"] = high if high is not None else explicit_max
+    out["minExperienceMonths"] = _optional_month(out.get("minExperienceMonths"))
+    out["maxExperienceMonths"] = _optional_month(out.get("maxExperienceMonths"))
     out["positions"] = _to_int(out.get("positions"), 1)
     out["h1bSponsorship"] = _to_bool(out.get("h1bSponsorship"), False)
     out["interviewStages"] = out.get("interviewStages") or None

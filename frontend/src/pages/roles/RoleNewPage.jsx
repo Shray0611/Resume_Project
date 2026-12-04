@@ -148,7 +148,6 @@ export default function RoleNewPage() {
   };
 
   const handleFile = async (file) => {
-    setJdTab('Upload file');
     beginParse('file');
     try {
       const result = await parseJobFile(file);

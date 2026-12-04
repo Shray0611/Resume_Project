@@ -78,6 +78,8 @@ export function formFromSaved(job) {
     red_flags: [...asStringList(flags.red)],
     roleSummary: job.roleSummary || raw.roleSummary || '',
     companySummary: job.companySummary || raw.companySummary || '',
+    minExperienceMonths: job.minExperienceMonths ?? raw.minExperienceMonths ?? 0,
+    maxExperienceMonths: job.maxExperienceMonths ?? raw.maxExperienceMonths ?? 0,
   };
 }
 

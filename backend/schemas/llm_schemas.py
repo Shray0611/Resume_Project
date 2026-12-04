@@ -75,7 +75,15 @@ class JDIngestPayload(BaseModel):
     employmentType: str = Field(default="Full-time", description="e.g. 'Full-time', 'Contract'")
     yoe: str = Field(default="", description="Years of experience as written, e.g. '3-5 years'")
     minYears: Optional[int] = Field(default=None, description="Minimum years when the posting states one")
+    minExperienceMonths: Optional[int] = Field(
+        default=0,
+        description="Extra months on the minimum (0–11)",
+    )
     maxYears: Optional[int] = Field(default=None, description="Maximum years when the posting states one")
+    maxExperienceMonths: Optional[int] = Field(
+        default=0,
+        description="Extra months on the maximum (0–11)",
+    )
     positions: int = Field(default=1, description="Number of open positions")
     h1bSponsorship: bool = Field(default=False, description="Visa / H1B sponsorship availability")
     interviewStages: Optional[str] = Field(default=None, description="Overview of interview stages")
@@ -173,6 +181,20 @@ class ResumeIngestPayload(BaseModel):
     awards: Optional[List[Any]] = Field(default=None)
     projects: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     certifications: Optional[List[Any]] = Field(default_factory=list)
+    candidateId: Optional[str] = Field(default=None, description="HS-C-### for create flow")
+    resumeVersion: Optional[int] = Field(default=None, description="Resume version number under candidate")
+    source_label: Optional[str] = Field(default=None)
+    domain: Optional[str] = Field(default=None)
+    headline: Optional[str] = Field(default=None)
+    years_experience: Optional[float] = Field(default=None)
+    experience_months: Optional[int] = Field(
+        default=None,
+        description="Month remainder (0–11) with years_experience",
+    )
+    experience_total_months: Optional[int] = Field(
+        default=None,
+        description="Total career months; preferred when set",
+    )
     raw_text: Optional[str] = Field(
         default=None,
         description="Optional raw resume text to auto-parse with LLM if structured fields are absent."

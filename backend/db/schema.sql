@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS jds (
     employment_type VARCHAR(100),
     yoe VARCHAR(100),
     min_experience INTEGER,
+    min_experience_months INTEGER NOT NULL DEFAULT 0,
     max_experience INTEGER,
+    max_experience_months INTEGER NOT NULL DEFAULT 0,
     country_code VARCHAR(2) REFERENCES countries(code) ON DELETE SET NULL,
     state_code VARCHAR(16) REFERENCES states(code) ON DELETE SET NULL,
     city_code VARCHAR(32) REFERENCES cities(code) ON DELETE SET NULL,
@@ -117,6 +119,8 @@ CREATE TABLE IF NOT EXISTS resumes (
     name VARCHAR(300) NOT NULL,
     domain VARCHAR(50),
     years_experience INTEGER,
+    experience_months INTEGER NOT NULL DEFAULT 0,
+    experience_total_months INTEGER,
     raw_parsed JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -142,12 +146,15 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     full_name VARCHAR(300) NOT NULL,
     email VARCHAR(300),
     phone VARCHAR(100),
+    linkedin VARCHAR(500),
     location VARCHAR(300),
     country_code VARCHAR(2) REFERENCES countries(code) ON DELETE SET NULL,
     state_code VARCHAR(16) REFERENCES states(code) ON DELETE SET NULL,
     city_code VARCHAR(32) REFERENCES cities(code) ON DELETE SET NULL,
     domain VARCHAR(50),
     years_experience INTEGER,
+    experience_months INTEGER NOT NULL DEFAULT 0,
+    experience_total_months INTEGER,
     status VARCHAR(50) NOT NULL DEFAULT 'approved',
     is_current BOOLEAN NOT NULL DEFAULT TRUE,
     professional_summary TEXT,
@@ -181,3 +188,56 @@ CREATE INDEX IF NOT EXISTS ix_candidate_profiles_candidate_key
 CREATE UNIQUE INDEX IF NOT EXISTS ux_candidate_profiles_one_current
     ON candidate_profiles (candidate_key)
     WHERE is_current IS TRUE;
+
+-- Scoring version pointers (applied on boot via init_db as well)
+ALTER TABLE candidates ADD COLUMN IF NOT EXISTS scoring_resume_id UUID REFERENCES resumes(id) ON DELETE SET NULL;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS scoring_jd_id UUID REFERENCES jds(id) ON DELETE SET NULL;
+
+-- Role match gate (0–100); candidates at/above this vector % are persisted
+ALTER TABLE jds ADD COLUMN IF NOT EXISTS match_similarity_bar INTEGER NOT NULL DEFAULT 50;
+
+-- Persisted matches: one JD version ↔ one resume version (vector gate + shortlist)
+CREATE TABLE IF NOT EXISTS jd_resume_matches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,
+    resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+    candidate_id VARCHAR(16),
+    similarity_percentage DOUBLE PRECISION NOT NULL,
+    rank INTEGER NOT NULL DEFAULT 0,
+    shortlisted BOOLEAN NOT NULL DEFAULT FALSE,
+    llm_score DOUBLE PRECISION,
+    llm_breakdown JSONB,
+    llm_scored_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ux_jd_resume_matches_pair UNIQUE (jd_id, resume_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_jd_resume_matches_jd_id ON jd_resume_matches (jd_id);
+CREATE INDEX IF NOT EXISTS ix_jd_resume_matches_resume_id ON jd_resume_matches (resume_id);
+
+ALTER TABLE jd_resume_matches ADD COLUMN IF NOT EXISTS llm_score DOUBLE PRECISION;
+ALTER TABLE jd_resume_matches ADD COLUMN IF NOT EXISTS llm_breakdown JSONB;
+ALTER TABLE jd_resume_matches ADD COLUMN IF NOT EXISTS llm_scored_at TIMESTAMPTZ;
+
+-- Candidate → role matches (separate from jd_resume_matches)
+ALTER TABLE resumes ADD COLUMN IF NOT EXISTS match_similarity_bar INTEGER NOT NULL DEFAULT 50;
+
+CREATE TABLE IF NOT EXISTS resume_jd_matches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+    jd_id UUID NOT NULL REFERENCES jds(id) ON DELETE CASCADE,
+    candidate_id VARCHAR(16),
+    similarity_percentage DOUBLE PRECISION NOT NULL,
+    rank INTEGER NOT NULL DEFAULT 0,
+    shortlisted BOOLEAN NOT NULL DEFAULT FALSE,
+    llm_score DOUBLE PRECISION,
+    llm_breakdown JSONB,
+    llm_scored_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ux_resume_jd_matches_pair UNIQUE (resume_id, jd_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_resume_jd_matches_resume_id ON resume_jd_matches (resume_id);
+CREATE INDEX IF NOT EXISTS ix_resume_jd_matches_jd_id ON resume_jd_matches (jd_id);

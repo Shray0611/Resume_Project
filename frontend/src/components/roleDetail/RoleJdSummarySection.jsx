@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, FileText } from 'lucide-react';
+import { Building2, FileText, GitBranch } from 'lucide-react';
 import { DetailCard } from './DetailCard';
 import { AutoGrowTextarea, cn } from '../ui';
 

@@ -87,7 +87,7 @@ export default function RoleLeftPanel({
   const canExtract =
     Boolean(sourceJdText?.trim()) && (jdTab === 'Paste text' || hasParsedOnce);
 
-  const showPasteEditor = jdTab === 'Paste text' || hasParsedOnce;
+  const showPasteEditor = jdTab === 'Paste text';
 
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', className)}>
@@ -207,7 +207,7 @@ export default function RoleLeftPanel({
               </>
             )}
 
-            {jdTab === 'Upload file' && !hasParsedOnce && (
+            {jdTab === 'Upload file' && (
               <>
                 {showLeftFileLoading ? (
                   <RoleParseLoading variant="panel" title="Reading your job description" />
