@@ -143,6 +143,8 @@ class JD(Base):
     h1b_sponsorship = Column(Boolean, default=False, nullable=False)
     visa_sponsored = Column(Boolean, default=False, nullable=False)
     interview_stages = Column(Text, nullable=True)
+    role_summary = Column(Text, nullable=True)
+    company_summary = Column(Text, nullable=True)
     responsibilities = Column(Text, nullable=True)
     requirements = Column(Text, nullable=True)
     benefits = Column(Text, nullable=True)
@@ -210,6 +212,8 @@ class JD(Base):
             "positions": self.positions,
             "h1bSponsorship": self.h1b_sponsorship,
             "interviewStages": self.interview_stages,
+            "roleSummary": self.role_summary or raw.get("roleSummary"),
+            "companySummary": self.company_summary or raw.get("companySummary"),
             "responsibilities": self.responsibilities,
             "requirements": self.requirements,
             "benefits": self.benefits,

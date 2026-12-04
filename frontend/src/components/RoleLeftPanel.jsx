@@ -1,9 +1,9 @@
 import React from 'react';
-import { Building2, FileText, Sparkles } from 'lucide-react';
+import { Building2, FileText, GitBranch, Sparkles } from 'lucide-react';
 import ResumeUploader from './ResumeUploader';
 import RoleParseLoading from './RoleParseLoading';
 import { EXAMPLE_JD_RAW, JD_SOURCE_TABS } from '../utils/jdSource';
-import { Button, cn } from './ui';
+import { AutoGrowTextarea, Button, cn } from './ui';
 
 const panelInput =
   'h-10 w-full rounded-2xl border border-input bg-background px-3.5 text-sm text-foreground shadow-sm focus-ring';
@@ -77,6 +77,8 @@ export default function RoleLeftPanel({
   parsing = false,
   showLeftFileLoading = false,
   hasParsedOnce = false,
+  reserveBottomBar = false,
+  showContextFields = false,
 }) {
   const contact = form?.hiringContact || {};
   const contactName = form?.contactName ?? contact.name ?? '';
@@ -133,6 +135,26 @@ export default function RoleLeftPanel({
                 />
               </FormField>
             </div>
+
+            {showContextFields ? (
+              <>
+                <Divider />
+                <div className="space-y-3">
+                  <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                    <Building2 className="size-4 text-muted-foreground" />
+                    Company summary
+                  </h3>
+                  <p className="eyebrow text-[9px] text-gray-1000">Context only</p>
+                  <AutoGrowTextarea
+                    minRows={4}
+                    value={form?.companySummary || ''}
+                    onChange={(e) => setField('companySummary', e.target.value)}
+                    placeholder="Company mission, product, stage, and culture from the JD…"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Context only · not used in resume scoring</p>
+                </div>
+              </>
+            ) : null}
           </SectionShell>
 
           <SectionShell
@@ -154,13 +176,35 @@ export default function RoleLeftPanel({
             </div>
 
             {showPasteEditor && (
-              <textarea
-                className={rawTextareaClass}
-                value={sourceJdText}
-                onChange={(e) => setSourceJdText(e.target.value)}
-                placeholder="Paste raw JD & intake notes — company line, call link, bullets…"
-                spellCheck={false}
-              />
+              <>
+                <textarea
+                  className={rawTextareaClass}
+                  value={sourceJdText}
+                  onChange={(e) => setSourceJdText(e.target.value)}
+                  placeholder="Paste raw JD & intake notes — company line, call link, bullets…"
+                  spellCheck={false}
+                />
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-muted-foreground">
+                    {hasParsedOnce
+                      ? 'Edit raw JD, then re-extract to refresh the right panel.'
+                      : 'Paste or upload a JD, then extract role details.'}
+                  </p>
+                  <Button
+                    variant="primary"
+                    className="w-full shrink-0 gap-1.5 sm:w-auto"
+                    disabled={parsing || !canExtract}
+                    onClick={onParseText}
+                  >
+                    <Sparkles className="size-3.5" />
+                    {parsing
+                      ? 'Extracting…'
+                      : hasParsedOnce
+                        ? 'Re-extract role details'
+                        : 'Extract role details'}
+                  </Button>
+                </div>
+              </>
             )}
 
             {jdTab === 'Upload file' && !hasParsedOnce && (
@@ -173,30 +217,8 @@ export default function RoleLeftPanel({
               </>
             )}
           </SectionShell>
+          {reserveBottomBar ? <div className="h-20 shrink-0" aria-hidden /> : null}
         </div>
-      </div>
-
-      <div className="shrink-0 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">
-              {hasParsedOnce
-                ? 'Edit raw JD above, then re-extract to refresh requirements on the right'
-                : 'Ready to extract from JD &amp; call context'}
-            </p>
-            <Button
-              variant="primary"
-              className="shrink-0 gap-1.5"
-              disabled={parsing || !canExtract}
-              onClick={onParseText}
-            >
-              <Sparkles className="size-3.5" />
-              {parsing
-                ? 'Extracting…'
-                : hasParsedOnce
-                  ? 'Re-extract role details'
-                  : 'Extract role details'}
-            </Button>
-          </div>
       </div>
     </div>
   );

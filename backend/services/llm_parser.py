@@ -157,7 +157,7 @@ Rules:
 
 JD_PROMPT_SYSTEM = (
     "You are an expert job-description analyst. "
-    "You separate core capabilities, desirable background, and facts a resume cannot show. "
+    "You separate core capabilities, desirable background, and narrative context summaries. "
     "Always return valid JSON only, matching the schema exactly. "
     "Base every item on the job text. Do not invent a skill, a tool, or an expectation."
 )
@@ -195,6 +195,8 @@ Return a JSON object with this exact structure:
   "positions": 1,
   "h1bSponsorship": false,
   "interviewStages": null,
+  "roleSummary": "Plain-text summary of what the role is and what the person will do.",
+  "companySummary": "Plain-text summary of the company, product, and stage.",
   "benefits": "Plain text benefits",
   "embeddable_requirements": [
     "Strong proficiency in Python"
@@ -203,20 +205,17 @@ Return a JSON object with this exact structure:
     "green": [
       "Prior experience at a venture-backed startup"
     ],
-    "red": [],
-    "confirm": [
-      "Confirm comfort with a schedule beyond 996"
-    ]
+    "red": []
   }}
 }}
 
 CRITICAL EXTRACTION RULES:
 1. "embeddable_requirements" are the core capabilities, written as normal phrases. Do not start them with "Has". "Strong proficiency in Python" is right. "Has strong proficiency in Python" is wrong. Read both the responsibilities and the qualifications. Merge two lines that describe the same capability. Keep distinct skills as separate items. Before you finish, check this list and add an item whenever the job text mentions that theme: the named language or framework; building and deploying production systems; machine learning models; AI agents or agent harnesses; data pipelines; APIs and cloud infrastructure; production performance, latency, cost, or reliability; evaluation, monitoring, or observability; end-to-end ownership or product collaboration. Skip a theme only when the job never mentions it.
 2. Preserve the strength of the wording. Knowledge of a tool is not experience shipping it. "Familiarity with deployment" is not "has deployed production systems" unless the job says the stronger version.
-3. Do not put these in embeddable_requirements: company facts, benefits, salary, interview steps, branding, header years, visa, or location. Put header years in "yoe" only.
+3. Do not put these in embeddable_requirements: company facts, benefits, salary, interview steps, branding, header years, visa, or location. Put header years in "yoe" only. Put company and role narrative in roleSummary and companySummary instead.
 4. "suggested_flags.green" holds desirable background, not the core skill. When the job states them, include each of these as its own item: prior venture-backed or startup experience, work at a small or fast-paced team, frontier or advanced AI as a signal of interest, and founder-like initiative. Do not copy a core capability into green.
-5. "suggested_flags.confirm" holds what a resume cannot prove: a schedule such as beyond 996, willingness, on-site intensity, relocation, or a preference the candidate must say out loud. Do not put those in embeddable_requirements or green.
-6. Leave "suggested_flags.red" empty unless the job explicitly states a disqualifier.
+5. Leave "suggested_flags.red" empty unless the job explicitly states a disqualifier.
+5b. "roleSummary" is 2–4 sentences on what the role is, responsibilities, and team context, in plain text. "companySummary" is 2–4 sentences on the company mission, product, customers, and stage. Use only facts from the JD. Do not copy embeddable_requirements verbatim.
 6b. "interviewStages" must capture the full hiring pipeline when the JD mentions it (e.g. "Recruiter screen → HM → onsite"). Use " → " between steps. Do not put interview steps inside embeddable_requirements.
 7. Do not infer a personality from vague praise. Include a trait only when the job gives a concrete action, and then put employer-style traits in green, not in the core list. Skip commentary about past candidates, "keep reading", and sentences that only describe the company's bar.
 8. Use one common name for each technology. React.js, ReactJS, and React become React. Node and Node.js become Node.js. Postgres and PostgreSQL become PostgreSQL. k8s and Kubernetes become Kubernetes. JS as a language becomes JavaScript. TS becomes TypeScript. Do not add a tool the job does not mention.
@@ -900,6 +899,10 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["positions"] = _to_int(out.get("positions"), 1)
     out["h1bSponsorship"] = _to_bool(out.get("h1bSponsorship"), False)
     out["interviewStages"] = out.get("interviewStages") or None
+    role_summary = str(out.get("roleSummary") or "").strip()
+    company_summary = str(out.get("companySummary") or "").strip()
+    out["roleSummary"] = role_summary or None
+    out["companySummary"] = company_summary or None
     out["responsibilities"] = ""
     out["requirements"] = ""
     out["benefits"] = str(out.get("benefits") or "")
@@ -929,7 +932,6 @@ def normalize_jd_data(data: Dict[str, Any]) -> Dict[str, Any]:
     out["suggested_flags"] = {
         "green": [str(x).strip() for x in (flags.get("green") or []) if str(x).strip()],
         "red": [str(x).strip() for x in (flags.get("red") or []) if str(x).strip()],
-        "confirm": [str(x).strip() for x in (flags.get("confirm") or []) if str(x).strip()],
     }
 
     return out

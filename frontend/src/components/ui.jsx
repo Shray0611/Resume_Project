@@ -84,3 +84,36 @@ export function FieldTextarea({ className, ...props }) {
     />
   );
 }
+
+/** Grows vertically with content; use for long narrative fields. */
+export function AutoGrowTextarea({ className, value, minRows = 4, onChange, ...props }) {
+  const ref = React.useRef(null);
+
+  const syncHeight = React.useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, minRows * 24)}px`;
+  }, [minRows]);
+
+  React.useLayoutEffect(() => {
+    syncHeight();
+  }, [value, syncHeight]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={minRows}
+      value={value}
+      onChange={(e) => {
+        onChange?.(e);
+        syncHeight();
+      }}
+      className={cn(
+        'w-full resize-y overflow-hidden rounded-lg border border-input bg-background px-3 py-2 text-sm leading-relaxed text-foreground focus-ring',
+        className,
+      )}
+      {...props}
+    />
+  );
+}

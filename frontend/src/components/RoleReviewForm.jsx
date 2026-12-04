@@ -5,6 +5,7 @@ import { locationInputValue } from '../utils/jobForm';
 import RoleLeftPanel from './RoleLeftPanel';
 import RoleParseLoading from './RoleParseLoading';
 import RoleRequirementsSection from './RoleRequirementsSection';
+import RoleJdSummarySection from './roleDetail/RoleJdSummarySection';
 import { Button, FieldInput, FieldTextarea, cn } from './ui';
 
 const WORK_MODES = ['Remote', 'Hybrid', 'Onsite'];
@@ -145,6 +146,12 @@ export default function RoleReviewForm({
         </div>
       </section>
 
+      <RoleJdSummarySection
+        roleSummary={form.roleSummary}
+        interviewStages={form.interviewStages}
+        setField={setField}
+      />
+
       <RoleRequirementsSection form={form} setField={setField} patchFields={patchFields} />
 
       <details className="rounded-2xl border border-border bg-card p-4 sm:p-5">
@@ -163,7 +170,7 @@ export default function RoleReviewForm({
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
       <div className="flex min-h-0 w-full flex-1 flex-col gap-4 overflow-hidden lg:flex-row lg:gap-6">
-        <aside className="flex max-h-[min(52vh,520px)] min-h-[220px] min-w-0 shrink-0 flex-col gap-1 overflow-hidden lg:max-h-none lg:h-full lg:max-w-[min(440px,40%)] lg:basis-[min(440px,40%)]">
+        <aside className="flex max-h-[min(58vh,560px)] min-h-[220px] min-w-0 shrink-0 flex-col gap-1 overflow-hidden lg:max-h-none lg:h-full lg:max-w-[min(440px,40%)] lg:basis-[min(440px,40%)]">
           <p className="eyebrow shrink-0 text-[9px] text-gray-1000">Source</p>
           <RoleLeftPanel
             className="min-h-0 flex-1"
@@ -178,6 +185,8 @@ export default function RoleReviewForm({
             parsing={parsing}
             showLeftFileLoading={showLeftFileLoading}
             hasParsedOnce={hasParsedOnce}
+            reserveBottomBar={showFooter}
+            showContextFields={parsedReady}
           />
         </aside>
 
@@ -264,9 +273,6 @@ function CategoryFields({ form, setField }) {
           </div>
         </Field>
       </div>
-      <Field label="Interview process">
-        <FieldTextarea rows={2} value={form.interviewStages || ''} onChange={(e) => setField('interviewStages', e.target.value)} />
-      </Field>
       <Field label="Benefits">
         <FieldTextarea rows={2} value={form.benefits || ''} onChange={(e) => setField('benefits', e.target.value)} />
       </Field>

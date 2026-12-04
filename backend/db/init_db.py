@@ -73,6 +73,16 @@ async def init_db() -> None:
             )
         )
 
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE jds
+                    ADD COLUMN IF NOT EXISTS role_summary TEXT,
+                    ADD COLUMN IF NOT EXISTS company_summary TEXT;
+                """
+            )
+        )
+
         # ── 4. Add req_type to jd_requirements if not present ─
         await conn.execute(
             text(

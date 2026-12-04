@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS jds (
     h1b_sponsorship BOOLEAN NOT NULL DEFAULT FALSE,
     visa_sponsored BOOLEAN NOT NULL DEFAULT FALSE,
     interview_stages TEXT,
+    role_summary TEXT,
+    company_summary TEXT,
     responsibilities TEXT,
     requirements TEXT,
     benefits TEXT,

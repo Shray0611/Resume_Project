@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import RoleReviewForm from '../../components/RoleReviewForm';
-import { createJobVersion, getJob, updateJob } from '../../api/client';
-import { formFromSaved, payloadFromForm } from '../../utils/jobForm';
+import { createJobVersion, getJob, parseJobFile, parseJobText, updateJob } from '../../api/client';
+import { composeJdDisplayText } from '../../utils/jdDisplay';
+import { formFromParsed, formFromSaved, payloadFromForm } from '../../utils/jobForm';
+import { parsedJdPayload, rawTextFromParseResult } from '../../utils/parseJdResult';
 import { jdCode, roleId as roleCode, roleVersion } from '../../utils/roleHelpers';
 import { Banner, PageHeader, ScrollPage } from '../../components/ui';
-
 export default function RoleEditPage() {
   const { roleId: jdId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -17,6 +18,11 @@ export default function RoleEditPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [sourceJdText, setSourceJdText] = useState('');
+  const [jdTab, setJdTab] = useState('Paste text');
+  const [parsing, setParsing] = useState(false);
+  const [reExtracting, setReExtracting] = useState(false);
+  const sourceJdRef = useRef('');
 
   useEffect(() => {
     if (mode !== 'current' && mode !== 'new') {
@@ -32,12 +38,69 @@ export default function RoleEditPage() {
       .then((job) => {
         setBase(job);
         setForm(formFromSaved(job));
+        const raw = composeJdDisplayText(job);
+        sourceJdRef.current = raw;
+        setSourceJdText(raw);
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [jdId, mode]);
 
   const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  const setSourceJd = useCallback((value) => {
+    sourceJdRef.current = value;
+    setSourceJdText(value);
+  }, []);
+
+  const applyParsed = (apiResult, sourceText = '') => {
+    const payload = parsedJdPayload(apiResult);
+    setForm((prev) => ({
+      ...formFromParsed(payload),
+      roleId: prev?.roleId || base?.roleId,
+      jdCode: prev?.jdCode || base?.jdCode,
+      jdVersion: prev?.jdVersion || base?.jdVersion,
+    }));
+    const raw = rawTextFromParseResult(apiResult, sourceText || sourceJdRef.current);
+    if (raw) {
+      sourceJdRef.current = raw;
+      setSourceJdText(raw);
+    }
+    setJdTab('Paste text');
+  };
+
+  const handleParseText = async () => {
+    if (!sourceJdText.trim()) return;
+    const text = sourceJdText.trim();
+    sourceJdRef.current = text;
+    setReExtracting(true);
+    setParsing(true);
+    setError('');
+    try {
+      const result = await parseJobText(text);
+      applyParsed(result, text);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setParsing(false);
+      setReExtracting(false);
+    }
+  };
+
+  const handleFile = async (file) => {
+    setJdTab('Upload file');
+    setParsing(true);
+    setError('');
+    try {
+      const result = await parseJobFile(file);
+      const text = rawTextFromParseResult(result, sourceJdRef.current);
+      applyParsed(result, text);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setParsing(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!form || !base) return;
@@ -49,7 +112,10 @@ export default function RoleEditPage() {
           ? { status: 'open' }
           : { status: base.roleStatus || base.status || 'open' };
 
-      const payload = payloadFromForm(form, extras);
+      const payload = payloadFromForm(form, {
+        ...extras,
+        sourceJdText: sourceJdText.trim(),
+      });
 
       const result =
         mode === 'new'
@@ -150,12 +216,15 @@ export default function RoleEditPage() {
           setField={setField}
           setForm={setForm}
           parsedReady
-          jdTab="Paste text"
-          setJdTab={() => {}}
-          sourceJdText=""
-          setSourceJdText={() => {}}
-          onParseText={() => {}}
-          onUpload={() => {}}
+          parsing={parsing}
+          showRightParseLoading={parsing && reExtracting}
+          hasParsedOnce
+          jdTab={jdTab}
+          setJdTab={setJdTab}
+          sourceJdText={sourceJdText}
+          setSourceJdText={setSourceJd}
+          onParseText={handleParseText}
+          onUpload={handleFile}
           readOnlyCodes={{ roleId: base.roleId, jdCode: base.jdCode }}
           onSave={handleSave}
           onCancel={() => navigate(`/roles/${jdId}`)}

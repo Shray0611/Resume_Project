@@ -3,7 +3,7 @@ import ResumeUploader from '../components/ResumeUploader';
 import { getJob, listJobs, parseJobFile, parseJobText, saveJob } from '../api/client';
 import { placeLabel, yearsLabel } from '../utils/formatProfile';
 
-const emptyFlags = { green: [], red: [], confirm: [] };
+const emptyFlags = { green: [], red: [] };
 
 function listToText(value) {
   if (Array.isArray(value)) return value.join('\n');
@@ -47,7 +47,6 @@ export default function JobsPage() {
       embeddable_requirements_text: listToText(data.embeddable_requirements),
       green_text: listToText(flags.green),
       red_text: listToText(flags.red),
-      confirm_text: listToText(flags.confirm),
     });
     setSelected(null);
     setSaveResult(null);
@@ -95,13 +94,11 @@ export default function JobsPage() {
         suggested_flags: {
           green: textToList(form.green_text),
           red: textToList(form.red_text),
-          confirm: textToList(form.confirm_text),
         },
       };
       delete payload.embeddable_requirements_text;
       delete payload.green_text;
       delete payload.red_text;
-      delete payload.confirm_text;
       const result = await saveJob(payload);
       setSaveResult(result);
       setNotice(
@@ -269,15 +266,6 @@ export default function JobsPage() {
                   />
                 </label>
                 <label className="text-xs text-slate-500">
-                  Confirm with the candidate
-                  <textarea
-                    rows={4}
-                    value={form.confirm_text || ''}
-                    onChange={(e) => setField('confirm_text', e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </label>
-                <label className="text-xs text-slate-500">
                   Red flags
                   <textarea
                     rows={4}
@@ -343,14 +331,6 @@ export default function JobsPage() {
                     <h3 className="font-semibold text-red-700 mb-1">Red flags</h3>
                     <ul className="list-disc list-inside text-slate-600 space-y-1">
                       {(selected.suggested_flags.red || []).map((item, idx) => (
-                        <li key={idx}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <h3 className="font-semibold text-slate-800 mb-1">Confirm with the candidate</h3>
-                    <ul className="list-disc list-inside text-slate-600 space-y-1">
-                      {(selected.suggested_flags.confirm || []).map((item, idx) => (
                         <li key={idx}>{item}</li>
                       ))}
                     </ul>

@@ -1,4 +1,4 @@
-const emptyFlags = { green: [], red: [], confirm: [] };
+const emptyFlags = { green: [], red: [] };
 
 export function listToText(value) {
   if (Array.isArray(value)) return value.join('\n');
@@ -40,7 +40,8 @@ export const EMPTY_ROLE_FORM = {
   embeddable_requirements: [],
   green_flags: [],
   red_flags: [],
-  confirm_flags: [],
+  roleSummary: '',
+  companySummary: '',
 };
 
 export function formFromParsed(data) {
@@ -58,7 +59,8 @@ export function formFromParsed(data) {
     embeddable_requirements: [...asStringList(root.embeddable_requirements || root.embeddableRequirements)],
     green_flags: [...asStringList(flags.green)],
     red_flags: [...asStringList(flags.red)],
-    confirm_flags: [...asStringList(flags.confirm)],
+    roleSummary: root.roleSummary || '',
+    companySummary: root.companySummary || '',
   };
 }
 
@@ -74,26 +76,33 @@ export function formFromSaved(job) {
     embeddable_requirements: [...asStringList(job.embeddable_requirements)],
     green_flags: [...asStringList(flags.green)],
     red_flags: [...asStringList(flags.red)],
-    confirm_flags: [...asStringList(flags.confirm)],
+    roleSummary: job.roleSummary || raw.roleSummary || '',
+    companySummary: job.companySummary || raw.companySummary || '',
   };
 }
 
 export function payloadFromForm(form, extras = {}) {
+  const sourceJdText =
+    typeof extras.sourceJdText === 'string'
+      ? extras.sourceJdText
+      : typeof form.sourceJdText === 'string'
+        ? form.sourceJdText
+        : '';
   const payload = {
     ...form,
     companyType: 'Client',
+    requirements: sourceJdText.trim() || form.requirements || '',
+    sourceJdText: sourceJdText.trim() || undefined,
     embeddable_requirements: asStringList(form.embeddable_requirements),
     suggested_flags: {
       green: asStringList(form.green_flags),
       red: asStringList(form.red_flags),
-      confirm: asStringList(form.confirm_flags),
     },
     status: extras.status ?? form.status ?? 'open',
     ...extras,
   };
   delete payload.green_flags;
   delete payload.red_flags;
-  delete payload.confirm_flags;
   delete payload.requirements_count;
   delete payload.embeddings_count;
   delete payload.created_at;

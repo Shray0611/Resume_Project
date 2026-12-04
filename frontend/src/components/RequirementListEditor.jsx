@@ -6,7 +6,6 @@ const LABEL_TONES = {
   req: 'text-foreground border-l-4 border-primary pl-2',
   green: 'text-success border-l-4 border-success pl-2',
   red: 'text-destructive border-l-4 border-destructive pl-2',
-  confirm: 'text-muted-foreground border-l-4 border-border pl-2',
   default: 'text-foreground',
 };
 
@@ -37,7 +36,6 @@ export default function RequirementListEditor({
     default: 'border-border',
     green: 'border-success/30',
     red: 'border-destructive/30',
-    confirm: 'border-border',
   }[tone];
 
   return (

@@ -8,7 +8,6 @@ const TABS = [
   { id: 'req', label: 'Requirements', sub: 'rules out', tone: 'req' },
   { id: 'green', label: 'Green flags', sub: 'raises score', tone: 'green' },
   { id: 'red', label: 'Red flags', sub: 'lowers score', tone: 'red' },
-  { id: 'confirm', label: 'Confirm', sub: 'with candidate', tone: 'confirm' },
 ];
 
 function tabShellClass(tone, active) {
@@ -53,7 +52,7 @@ function tabMetaClass(tone, active) {
   return 'text-muted-foreground';
 }
 
-export default function RoleRequirementsSection({ form, setField, patchFields }) {
+export default function RoleRequirementsSection({ form, setField, patchFields, readOnly = false }) {
   const [tab, setTab] = useState('all');
 
   const counts = useMemo(
@@ -61,11 +60,10 @@ export default function RoleRequirementsSection({ form, setField, patchFields })
       req: (form.embeddable_requirements || []).filter(Boolean).length,
       green: (form.green_flags || []).filter(Boolean).length,
       red: (form.red_flags || []).filter(Boolean).length,
-      confirm: (form.confirm_flags || []).filter(Boolean).length,
     }),
     [form],
   );
-  const total = counts.req + counts.green + counts.red + counts.confirm;
+  const total = counts.req + counts.green + counts.red;
 
   const countFor = (id) =>
     id === 'all'
@@ -74,9 +72,7 @@ export default function RoleRequirementsSection({ form, setField, patchFields })
         ? counts.req
         : id === 'green'
           ? counts.green
-          : id === 'red'
-            ? counts.red
-            : counts.confirm;
+          : counts.red;
 
   return (
     <section className="rounded-2xl border border-border bg-gray-100 p-1">
@@ -99,21 +95,23 @@ export default function RoleRequirementsSection({ form, setField, patchFields })
               someone out on their own when strong requirements and green flags outweigh them.
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="shrink-0 border-violet-500/45 bg-violet-500/10 text-violet-300 hover:border-violet-400/55 hover:bg-violet-500/15 hover:text-violet-200 disabled:opacity-50"
-            icon={<Sparkles className="size-3.5 text-violet-400" />}
-            disabled
-          >
-            Update with AI
-          </Button>
+          {!readOnly ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0 border-violet-500/45 bg-violet-500/10 text-violet-300 hover:border-violet-400/55 hover:bg-violet-500/15 hover:text-violet-200 disabled:opacity-50"
+              icon={<Sparkles className="size-3.5 text-violet-400" />}
+              disabled
+            >
+              Update with AI
+            </Button>
+          ) : null}
         </div>
 
         <div className="space-y-1.5 rounded-xl border border-border bg-secondary/40 p-2" role="tablist" aria-label="Filter requirements">
           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-            {TABS.slice(0, 4).map((t) => {
+            {TABS.map((t) => {
               const n = countFor(t.id);
               const active = tab === t.id;
               return (
@@ -141,36 +139,19 @@ export default function RoleRequirementsSection({ form, setField, patchFields })
               );
             })}
           </div>
-          <div className="grid grid-cols-2 gap-1.5 sm:max-w-[50%]">
-            {(() => {
-              const t = TABS[4];
-              const n = countFor(t.id);
-              const active = tab === t.id;
-              return (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setTab(t.id)}
-                  className={cn('group col-span-2 sm:col-span-1', tabShellClass(t.tone, active))}
-                >
-                  <span className={cn('text-[11px] font-semibold leading-tight', tabTitleClass(t.tone, active))}>
-                    {t.label}
-                  </span>
-                  <span className={cn('text-[10px] leading-tight', tabMetaClass(t.tone, active))}>
-                    {t.sub}
-                    <span className="mx-1 text-border">·</span>
-                    <span className="font-mono tnum">({n})</span>
-                  </span>
-                </button>
-              );
-            })()}
-          </div>
         </div>
 
-        <p className="text-[11px] text-muted-foreground">Click Edit on any row to change text and type.</p>
+        {!readOnly ? (
+          <p className="text-[11px] text-muted-foreground">Click Edit on any row to change text and type.</p>
+        ) : null}
 
-        <RoleCriterionBoard form={form} setField={setField} patchFields={patchFields} filter={tab} />
+        <RoleCriterionBoard
+          form={form}
+          setField={setField}
+          patchFields={patchFields}
+          filter={tab}
+          readOnly={readOnly}
+        />
       </div>
     </section>
   );

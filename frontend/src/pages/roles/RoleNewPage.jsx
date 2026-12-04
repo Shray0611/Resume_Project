@@ -189,7 +189,11 @@ export default function RoleNewPage() {
     setSaving(true);
     setError('');
     try {
-      const payload = payloadFromForm(form, { status: 'open', roleId: roleIdDraft });
+      const payload = payloadFromForm(form, {
+        status: 'open',
+        roleId: roleIdDraft,
+        sourceJdText: sourceJdText.trim(),
+      });
       const result = await saveJob(payload);
       const id = result.jd_id || result.data?.id;
       if (id) navigate(`/roles/${id}`);

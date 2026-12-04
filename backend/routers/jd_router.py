@@ -113,6 +113,8 @@ def _apply_jd_fields(
     jd.h1b_sponsorship = payload.h1bSponsorship
     jd.visa_sponsored = payload.h1bSponsorship
     jd.interview_stages = payload.interviewStages
+    jd.role_summary = (payload.roleSummary or "").strip() or None
+    jd.company_summary = (payload.companySummary or "").strip() or None
     jd.responsibilities = payload.responsibilities
     jd.requirements = payload.requirements
     jd.benefits = payload.benefits

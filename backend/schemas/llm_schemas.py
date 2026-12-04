@@ -31,10 +31,14 @@ class SuggestedFlags(BaseModel):
         default_factory=list,
         description="Inferred disqualifying traits or anti-patterns."
     )
-    confirm: List[str] = Field(
-        default_factory=list,
-        description="Conditions a resume cannot show, to confirm with the candidate."
-    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_confirm(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "confirm" in data:
+            data = dict(data)
+            data.pop("confirm", None)
+        return data
 
 
 class JDIngestPayload(BaseModel):
@@ -75,6 +79,14 @@ class JDIngestPayload(BaseModel):
     positions: int = Field(default=1, description="Number of open positions")
     h1bSponsorship: bool = Field(default=False, description="Visa / H1B sponsorship availability")
     interviewStages: Optional[str] = Field(default=None, description="Overview of interview stages")
+    roleSummary: Optional[str] = Field(
+        default=None,
+        description="Plain-text narrative summary of the role; context only, not embedded.",
+    )
+    companySummary: Optional[str] = Field(
+        default=None,
+        description="Plain-text narrative summary of the company; context only, not embedded.",
+    )
     responsibilities: str = Field(default="", description="Unused. Requirements already hold the work.")
     requirements: str = Field(default="", description="Unused. Embeddable requirements hold the work.")
     benefits: str = Field(default="", description="Plain text benefits")
