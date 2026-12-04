@@ -14,11 +14,10 @@ when output dimensionality is reduced to 768.
 import math
 import os
 from typing import List, Sequence
-from dotenv import load_dotenv
+
+import load_env  # noqa: F401 — backend/.env
 from google import genai
 from google.genai import types
-
-load_dotenv()
 
 API_KEY = os.getenv("GEMINI_API_KEY")
 EMBEDDING_MODELS = [

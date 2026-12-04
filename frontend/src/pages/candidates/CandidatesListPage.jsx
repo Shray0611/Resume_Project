@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Search } from 'lucide-react';
 import {
-  deleteCandidateProfile,
-  listCandidates,
-  setCandidateScoringResume,
-} from '../../api/client';
+  useCandidatesList,
+  useDeleteCandidateProfile,
+  useSetCandidateScoringResume,
+} from '../../api/hooks';
 import {
   formatResumeCreated,
   resumeSourceLabel,
@@ -28,22 +28,14 @@ import { Banner, Button, PageHeader, ScrollPage } from '../../components/ui';
 
 export default function CandidatesListPage() {
   const navigate = useNavigate();
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { data: items = [], isPending, isError, error: queryError } = useCandidatesList();
+  const setScoring = useSetCandidateScoringResume();
+  const deleteCandidate = useDeleteCandidateProfile();
+  const [actionError, setActionError] = useState('');
   const [q, setQ] = useState('');
   const [busyKey, setBusyKey] = useState('');
-
-  const refresh = useCallback(async () => {
-    const data = await listCandidates();
-    setItems(data.candidates || []);
-  }, []);
-
-  useEffect(() => {
-    refresh()
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [refresh]);
+  const error = actionError || (isError ? queryError?.message : '');
+  const loading = isPending && items.length === 0;
 
   const peopleCount = useMemo(() => new Set(items.map((r) => r.candidateId).filter(Boolean)).size, [items]);
 
@@ -84,12 +76,11 @@ export default function CandidatesListPage() {
 
   const onScoringChange = async (candidateId, resumeId) => {
     setBusyKey(`score-${candidateId}`);
-    setError('');
+    setActionError('');
     try {
-      await setCandidateScoringResume(candidateId, resumeId);
-      await refresh();
+      await setScoring.mutateAsync({ candidateId, resumeId });
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setBusyKey('');
     }
@@ -101,12 +92,11 @@ export default function CandidatesListPage() {
     if (!cid) return;
     if (!window.confirm(`Delete candidate ${cid} and every resume version?`)) return;
     setBusyKey(`del-c-${cid}`);
-    setError('');
+    setActionError('');
     try {
-      await deleteCandidateProfile(cid);
-      await refresh();
+      await deleteCandidate.mutateAsync(cid);
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setBusyKey('');
     }

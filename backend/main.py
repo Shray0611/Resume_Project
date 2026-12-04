@@ -20,6 +20,8 @@ import os
 from copy import deepcopy
 from contextlib import asynccontextmanager
 
+import load_env  # noqa: F401 — backend/.env
+
 # Safe logging patch for Python 3.13 on Windows to prevent dictConfig reload mutation crash
 try:
     import uvicorn.config

@@ -11,11 +11,12 @@ Idempotent — safe to run on every boot.
 Heavy row backfills run only while legacy data still needs migration.
 """
 
+import asyncio
 import json
 import os
 
 from sqlalchemy import text
-from db.session import engine
+from db.session import engine, is_disconnect_error
 from db.models import Base
 from services.candidate_filters import (
     apply_experience_duration_fields,
@@ -38,6 +39,20 @@ async def init_db() -> None:
             "Database engine is not initialized. Please set your valid DATABASE_URL in .env."
         )
 
+    for attempt in range(3):
+        try:
+            await _init_db_phased()
+            print("✅  Database initialized — extension, tables, candidate_profiles, and HNSW indexes ready.")
+            return
+        except Exception as exc:
+            if attempt < 2 and is_disconnect_error(exc):
+                await asyncio.sleep(2.0 * (attempt + 1))
+                continue
+            raise
+
+
+async def _init_db_phased() -> None:
+    """Run DDL in several short transactions (Neon closes long-lived connections)."""
     async with engine.begin() as conn:
         # ── 1. Enable pgvector ───────────────────────────────
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -102,6 +117,7 @@ async def init_db() -> None:
             )
         )
 
+    async with engine.begin() as conn:
         # ── 5. HNSW indexes for cosine similarity searches ───
         await conn.execute(
             text(
@@ -122,6 +138,7 @@ async def init_db() -> None:
             )
         )
 
+    async with engine.begin() as conn:
         # ── 6. Candidate profile supporting indexes ──────────
         await conn.execute(
             text(
@@ -187,6 +204,8 @@ async def init_db() -> None:
             )
         )
         await _backfill_scoring_versions(conn)
+
+    async with engine.begin() as conn:
         await conn.execute(
             text(
                 """
@@ -321,6 +340,8 @@ async def init_db() -> None:
             )
         )
         await _backfill_candidate_ids(conn)
+
+    async with engine.begin() as conn:
         await conn.execute(
             text(
                 """
@@ -383,6 +404,7 @@ async def init_db() -> None:
         await _seed_countries(conn)
         await _link_place_codes(conn)
 
+    async with engine.begin() as conn:
         force_backfill = os.getenv("RESUME_MASKER_FORCE_DB_BACKFILL", "").strip().lower() in {
             "1",
             "true",
@@ -396,8 +418,6 @@ async def init_db() -> None:
             await conn.execute(
                 text("UPDATE jds SET status = 'open' WHERE lower(trim(status)) = 'active'")
             )
-
-    print("✅  Database initialized — extension, tables, candidate_profiles, and HNSW indexes ready.")
 
 
 async def _roles_pipeline_ready(conn) -> bool:

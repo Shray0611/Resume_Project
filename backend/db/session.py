@@ -7,10 +7,9 @@ connected to the Neon PostgreSQL URL from .env.
 
 import os
 import re
-from dotenv import load_dotenv
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
-load_dotenv()
+import load_env  # noqa: F401 — backend/.env
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
 raw_url: str = os.getenv("DATABASE_URL", "").strip()
 
@@ -50,6 +49,7 @@ if ASYNC_DATABASE_URL and "USERNAME:PASSWORD" not in ASYNC_DATABASE_URL:
     connect_args = {}
     if "aws.neon.tech" in ASYNC_DATABASE_URL or "sslmode=require" in raw_url:
         connect_args["ssl"] = "require"
+    connect_args.setdefault("command_timeout", 120)
 
     engine = create_async_engine(
         ASYNC_DATABASE_URL,

@@ -1,0 +1,10 @@
+# Backend deploy — copy this folder with its own repo if needed
+
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+.DS_Store

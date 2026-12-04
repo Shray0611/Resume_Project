@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { FileText, Plus } from 'lucide-react';
+import { listCandidates } from '../../api/client';
 import {
-  deleteResumeVersion,
-  getResume,
-  getResumeJobMatches,
-  listCandidates,
-  setCandidateScoringResume,
-} from '../../api/client';
+  useCandidatesList,
+  useDeleteResumeVersion,
+  useResume,
+  useResumeJobMatches,
+  useSetCandidateScoringResume,
+} from '../../api/hooks';
+import { queryClient } from '../../api/queryClient';
+import { queryKeys } from '../../api/queryKeys';
 import CandidateDetailTabs from '../../components/candidateDetail/CandidateDetailTabs';
 import CandidateProfileTab from '../../components/candidateDetail/CandidateProfileTab';
 import {
@@ -24,39 +27,24 @@ import { Banner, Button, ScrollPage } from '../../components/ui';
 export default function CandidateDetailPage() {
   const { candidateId: resumeId } = useParams();
   const navigate = useNavigate();
-  const [detail, setDetail] = useState(null);
-  const [allVersions, setAllVersions] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    data: detail,
+    isPending: resumePending,
+    isError: resumeError,
+    error: resumeErr,
+  } = useResume(resumeId);
+  const { data: allVersions = [] } = useCandidatesList();
+  const { data: matchBundle } = useResumeJobMatches(resumeId);
+  const setScoring = useSetCandidateScoringResume();
+  const deleteVersion = useDeleteResumeVersion();
   const [versionLoading, setVersionLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [matchCount, setMatchCount] = useState(null);
-  const [shortlistCount, setShortlistCount] = useState(null);
+  const [actionError, setActionError] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  useEffect(() => {
-    setLoading(true);
-    setError('');
-    Promise.all([getResume(resumeId), listCandidates()])
-      .then(([one, list]) => {
-        setDetail(one);
-        setAllVersions(list.candidates || []);
-      })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [resumeId]);
-
-  useEffect(() => {
-    if (!detail?.id) return;
-    getResumeJobMatches(detail.id)
-      .then((res) => {
-        setMatchCount(res?.count ?? (res?.matches?.length ?? 0));
-        setShortlistCount(res?.shortlisted_count ?? 0);
-      })
-      .catch(() => {
-        setMatchCount(null);
-        setShortlistCount(null);
-      });
-  }, [detail?.id]);
+  const loading = resumePending && !detail;
+  const error = actionError || (resumeError ? resumeErr?.message : '');
+  const matchCount = matchBundle?.count ?? matchBundle?.matches?.length ?? null;
+  const shortlistCount = matchBundle?.shortlisted_count ?? null;
 
   const versions = useMemo(() => {
     if (!detail) return [];
@@ -88,13 +76,11 @@ export default function CandidateDetailPage() {
 
   const onSetMatchVersion = async () => {
     if (!detail?.candidateId) return;
-    setError('');
+    setActionError('');
     try {
-      await setCandidateScoringResume(detail.candidateId, detail.id);
-      const list = await listCandidates();
-      setAllVersions(list.candidates || []);
+      await setScoring.mutateAsync({ candidateId: detail.candidateId, resumeId: detail.id });
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     }
   };
 
@@ -102,12 +88,16 @@ export default function CandidateDetailPage() {
     if (!detail?.id) return;
     if (!window.confirm(`Delete resume version ${detail.resumeCode || detail.id}?`)) return;
     setDeleteBusy(true);
-    setError('');
+    setActionError('');
+    const cid = detail.candidateId;
     try {
-      await deleteResumeVersion(detail.id);
-      const list = await listCandidates();
-      const left = (list.candidates || [])
-        .filter((r) => r.candidateId === detail.candidateId)
+      await deleteVersion.mutateAsync(detail.id);
+      const fresh = await queryClient.fetchQuery({
+        queryKey: queryKeys.candidates,
+        queryFn: async () => (await listCandidates()).candidates || [],
+      });
+      const left = fresh
+        .filter((r) => r.candidateId === cid)
         .sort((a, b) => (a.resumeVersion || 0) - (b.resumeVersion || 0));
       if (left.length > 0) {
         navigate(`/candidates/${left[0].id}`, { replace: true });
@@ -115,7 +105,7 @@ export default function CandidateDetailPage() {
         navigate('/candidates');
       }
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
       setDeleteBusy(false);
     }
   };
@@ -210,6 +200,12 @@ export default function CandidateDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Link
+            to={`/candidates/${matchResumeId || detail.id}/matches`}
+            className="inline-flex h-8 items-center rounded-2xl border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-secondary"
+          >
+            Match roles
+          </Link>
           <Button
             variant="outline"
             size="sm"

@@ -1,4 +1,5 @@
 import React from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   BrowserRouter,
   Navigate,
@@ -6,6 +7,7 @@ import {
   Routes,
   useParams,
 } from "react-router-dom";
+import { queryClient } from "./api/queryClient";
 import Layout from "./components/Layout";
 import OverviewPage from "./pages/OverviewPage";
 import CandidatesListPage from "./pages/candidates/CandidatesListPage";
@@ -26,9 +28,10 @@ function LegacyResumeDetailRedirect() {
 
 function App() {
   return (
-    <BrowserRouter>
-      <Layout>
-        <Routes>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <Layout>
+          <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/candidates" element={<CandidatesListPage />} />
           <Route path="/candidates/new" element={<CandidateNewPage />} />
@@ -61,9 +64,10 @@ function App() {
           <Route path="/matching" element={<Navigate to="/roles" replace />} />
           <Route path="/jobs" element={<Navigate to="/roles" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Layout>
-    </BrowserRouter>
+          </Routes>
+        </Layout>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Briefcase, CircleCheck, Lock, Plus, Search } from 'lucide-react';
-import { deleteRoleOpening, listJobs, setRoleScoringJd } from '../../api/client';
+import { useDeleteRoleOpening, useJobsList, useSetRoleScoringJd } from '../../api/hooks';
 import { isRoleOpen, jdCode, roleId, roleStatusLabel, roleVersion } from '../../utils/roleHelpers';
 import {
   IdCol,
@@ -14,7 +14,7 @@ import {
   ScoringSelect,
   TextCol,
 } from '../../components/library/LibraryListTable';
-import { sortRoleLibraryRows } from '../../utils/librarySort';
+import { roleOpeningRepresentatives, sortRoleLibraryRows } from '../../utils/librarySort';
 import { Banner, Button, PageHeader, ScrollPage, cn } from '../../components/ui';
 
 const TABS = ['Open', 'Closed', 'All'];
@@ -30,23 +30,15 @@ function formatUpdated(createdAt) {
 
 export default function RolesListPage() {
   const navigate = useNavigate();
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { data: items = [], isPending, isError, error: queryError } = useJobsList();
+  const setScoring = useSetRoleScoringJd();
+  const deleteRole = useDeleteRoleOpening();
+  const [actionError, setActionError] = useState('');
   const [tab, setTab] = useState('Open');
   const [q, setQ] = useState('');
   const [busyKey, setBusyKey] = useState('');
-
-  const refresh = useCallback(async () => {
-    const data = await listJobs();
-    setItems(data.jds || []);
-  }, []);
-
-  useEffect(() => {
-    refresh()
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [refresh]);
+  const error = actionError || (isError ? queryError?.message : '');
+  const loading = isPending && items.length === 0;
 
   const versionsByRole = useMemo(() => {
     const map = new Map();
@@ -62,31 +54,39 @@ export default function RolesListPage() {
     return map;
   }, [items]);
 
+  const roleSearchText = (r) =>
+    `${r.title} ${r.company} ${r.domain || ''} ${roleId(r)} ${jdCode(r)}`.toLowerCase();
+
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const filtered = items
+    const reps = roleOpeningRepresentatives(items, roleId, roleVersion);
+    const filtered = reps
       .filter((r) => {
         if (tab === 'All') return true;
         return tab === 'Open' ? isRoleOpen(r) : !isRoleOpen(r);
       })
       .filter((r) => {
         if (!needle) return true;
-        return `${r.title} ${r.company} ${r.domain || ''} ${roleId(r)} ${jdCode(r)}`.toLowerCase().includes(needle);
+        const rid = roleId(r);
+        const versions = versionsByRole.get(rid) || [r];
+        return versions.some((v) => roleSearchText(v).includes(needle));
       });
     return sortRoleLibraryRows(filtered, roleVersion, roleId);
-  }, [items, tab, q]);
+  }, [items, tab, q, versionsByRole]);
 
-  const openCount = items.filter((r) => isRoleOpen(r)).length;
+  const openCount = useMemo(
+    () => roleOpeningRepresentatives(items, roleId, roleVersion).filter((r) => isRoleOpen(r)).length,
+    [items],
+  );
   const colCount = 9;
 
   const onScoringChange = async (rid, jdId) => {
     setBusyKey(`score-${rid}`);
-    setError('');
+    setActionError('');
     try {
-      await setRoleScoringJd(rid, jdId);
-      await refresh();
+      await setScoring.mutateAsync({ roleId: rid, jdId });
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setBusyKey('');
     }
@@ -98,12 +98,11 @@ export default function RolesListPage() {
     if (!rid) return;
     if (!window.confirm(`Delete role ${rid} and every JD version?`)) return;
     setBusyKey(`del-r-${rid}`);
-    setError('');
+    setActionError('');
     try {
-      await deleteRoleOpening(rid);
-      await refresh();
+      await deleteRole.mutateAsync(rid);
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setBusyKey('');
     }
@@ -113,7 +112,7 @@ export default function RolesListPage() {
     <ScrollPage>
       <PageHeader
         title="Roles"
-        meta={`${openCount} open`}
+        meta={`${openCount} open role${openCount === 1 ? '' : 's'}`}
         actions={
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => navigate('/roles/new')}>
             New role
@@ -190,8 +189,14 @@ export default function RolesListPage() {
                 const rid = roleId(job);
                 const versions = versionsByRole.get(rid) || [];
                 const scoringId = job.scoringJdId || versions[0]?.id;
+                const openJdId = scoringId || job.id;
+                const versionCount = versions.length;
                 return (
-                  <LibraryRow key={job.id} scoring={job.isScoringVersion} onClick={() => navigate(`/roles/${job.id}`)}>
+                  <LibraryRow
+                    key={rid || job.id}
+                    scoring={job.isScoringVersion}
+                    onClick={() => navigate(`/roles/${openJdId}`)}
+                  >
                     <RowDeleteCell
                       label={`Delete role ${rid}`}
                       disabled={busyKey === `del-r-${rid}`}
@@ -200,6 +205,9 @@ export default function RolesListPage() {
                     <IdCol>{rid || '—'}</IdCol>
                     <TextCol>
                       <p className="truncate font-medium">{job.title}</p>
+                      {versionCount > 1 ? (
+                        <p className="mt-0.5 text-xs text-muted-foreground tnum">{versionCount} JD versions</p>
+                      ) : null}
                     </TextCol>
                     <TextCol>{job.company}</TextCol>
                     <TextCol>{job.domain || '—'}</TextCol>
@@ -234,7 +242,7 @@ export default function RolesListPage() {
                     <TextCol muted>
                       <span className="text-xs tnum">{formatUpdated(job.created_at)}</span>
                     </TextCol>
-                    <OpenActionCell onOpen={() => navigate(`/roles/${job.id}`)} />
+                    <OpenActionCell onOpen={() => navigate(`/roles/${openJdId}`)} />
                   </LibraryRow>
                 );
               })

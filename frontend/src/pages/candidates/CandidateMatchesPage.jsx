@@ -1,15 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Eye, RefreshCw, Sparkles, X } from 'lucide-react';
 import {
-  getJob,
-  getResume,
-  getResumeJobMatches,
-  patchJdResumeMatch,
-  patchResumeJdMatch,
-  rematchResumeJobs,
-  scoreResumeJobMatch,
-} from '../../api/client';
+  useJob,
+  useRematchResumeJobs,
+  useResume,
+  useResumeJobMatches,
+  useScoreResumeJobMatch,
+  useToggleCandidateMatchShortlist,
+} from '../../api/hooks';
 import CandidateParseLoading from '../../components/CandidateParseLoading';
 import CandidateDetailTabs from '../../components/candidateDetail/CandidateDetailTabs';
 import { llmFitSummaryLine, llmRowNarrative } from '../../utils/llmMatchDisplay';
@@ -44,15 +43,7 @@ function ScorePill({ score }) {
 }
 
 function JobPreview({ jdId, onClose }) {
-  const [job, setJob] = useState(null);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    if (!jdId) return;
-    setLoading(true);
-    getJob(jdId)
-      .then(setJob)
-      .finally(() => setLoading(false));
-  }, [jdId]);
+  const { data: job, isPending: loading } = useJob(jdId, { enabled: Boolean(jdId) });
   if (!jdId) return null;
   const reqs = job?.requirements || job?.requirement_texts || [];
   return (
@@ -102,53 +93,39 @@ export default function CandidateMatchesPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const view = searchParams.get('view') === 'shortlist' ? 'shortlist' : 'matches';
-  const [resume, setResume] = useState(null);
-  const [data, setData] = useState(null);
+  const { data: resume, isPending: resumePending } = useResume(resumeId);
+  const { data, isPending: matchesPending } = useResumeJobMatches(resumeId);
+  const rematch = useRematchResumeJobs(resumeId);
+  const toggleShortlistMut = useToggleCandidateMatchShortlist(resumeId);
+  const scoreLlmMut = useScoreResumeJobMatch(resumeId);
   const [bar, setBar] = useState(50);
-  const [loading, setLoading] = useState(true);
-  const [matchBusy, setMatchBusy] = useState(false);
   const [error, setError] = useState('');
   const [previewJdId, setPreviewJdId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
-  const [llmScores, setLlmScores] = useState({});
   const [llmLoading, setLlmLoading] = useState('');
 
-  const load = useCallback(async () => {
-    const [person, saved] = await Promise.all([getResume(resumeId), getResumeJobMatches(resumeId)]);
-    setResume(person);
-    setData(saved);
-    setBar(saved.match_similarity_bar ?? 50);
-    setLlmScores(scoresFromSaved(saved));
-  }, [resumeId]);
-
   useEffect(() => {
-    setLoading(true);
-    setError('');
-    load()
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [load]);
+    if (data?.match_similarity_bar != null) setBar(data.match_similarity_bar);
+  }, [data?.match_similarity_bar, resumeId]);
+
+  const llmScores = useMemo(() => scoresFromSaved(data), [data]);
+  const loading = (resumePending && !resume) || (matchesPending && !data);
+  const matchBusy = rematch.isPending;
 
   const runMatch = async () => {
-    setMatchBusy(true);
     setError('');
     try {
-      const saved = await rematchResumeJobs(resumeId, bar);
-      setData(saved);
-      setLlmScores(scoresFromSaved(saved));
+      const saved = await rematch.mutateAsync(bar);
       setBar(saved.match_similarity_bar ?? bar);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setMatchBusy(false);
     }
   };
 
   const toggleShortlist = async (match) => {
+    setError('');
     try {
-      const patch = match.origin === 'role' ? patchJdResumeMatch : patchResumeJdMatch;
-      await patch(match.id, { shortlisted: !match.shortlisted });
-      await load();
+      await toggleShortlistMut.mutateAsync(match);
     } catch (err) {
       setError(err.message);
     }
@@ -159,8 +136,7 @@ export default function CandidateMatchesPage() {
     setExpandedId(match.id);
     setError('');
     try {
-      const saved = await scoreResumeJobMatch(match.id);
-      setLlmScores((s) => ({ ...s, [match.id]: saved.llmBreakdown }));
+      await scoreLlmMut.mutateAsync(match.id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -208,26 +184,28 @@ export default function CandidateMatchesPage() {
             else navigate(`/candidates/${resumeId}/matches`);
           }}
         />
-        <section className="rounded-xl border border-border bg-gray-100 p-4">
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-muted-foreground">Similarity bar</span>
-            <span className="font-mono font-semibold tnum">{bar}%</span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={5}
-            value={bar}
-            disabled={matchBusy}
-            onChange={(e) => setBar(Number(e.target.value))}
-            className="mt-2 h-2 w-full cursor-pointer accent-foreground"
-          />
-          <p className="mt-2 text-xs text-muted-foreground">
-            Roles at or above this closeness are saved when you run Match or Re-match. This list is separate from role → candidate matching.
-          </p>
-          {barDirty ? <p className="mt-2 text-xs text-warning">Bar changed — run Re-match to refresh saved roles.</p> : null}
-        </section>
+        {view !== 'shortlist' ? (
+          <section className="rounded-xl border border-border bg-gray-100 p-4">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">Similarity bar</span>
+              <span className="font-mono font-semibold tnum">{bar}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={bar}
+              disabled={matchBusy}
+              onChange={(e) => setBar(Number(e.target.value))}
+              className="mt-2 h-2 w-full cursor-pointer accent-foreground"
+            />
+            <p className="mt-2 text-xs text-muted-foreground">
+              Roles at or above this closeness are saved when you run Match or Re-match. This list is separate from role → candidate matching.
+            </p>
+            {barDirty ? <p className="mt-2 text-xs text-warning">Bar changed — run Re-match to refresh saved roles.</p> : null}
+          </section>
+        ) : null}
         <section className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">
             <span className="font-mono font-semibold text-foreground tnum">{visible.length}</span>{' '}

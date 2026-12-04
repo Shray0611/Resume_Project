@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import RoleReviewForm from '../../components/RoleReviewForm';
-import { createJobVersion, getJob, parseJobFile, parseJobText, updateJob } from '../../api/client';
+import { createJobVersion, parseJobFile, parseJobText, updateJob } from '../../api/client';
+import { invalidateLibraryData, useJob } from '../../api/hooks';
+import { queryClient } from '../../api/queryClient';
+import { queryKeys } from '../../api/queryKeys';
 import { composeJdDisplayText } from '../../utils/jdDisplay';
 import { formFromParsed, formFromSaved, payloadFromForm } from '../../utils/jobForm';
 import { parsedJdPayload, rawTextFromParseResult } from '../../utils/parseJdResult';
@@ -13,8 +16,8 @@ export default function RoleEditPage() {
   const mode = searchParams.get('mode');
   const navigate = useNavigate();
 
+  const { data: base, isResolving, isError, error: loadError } = useJob(jdId);
   const [form, setForm] = useState(null);
-  const [base, setBase] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -25,26 +28,25 @@ export default function RoleEditPage() {
   const sourceJdRef = useRef('');
 
   useEffect(() => {
-    if (mode !== 'current' && mode !== 'new') {
+    if (isResolving) {
       setLoading(true);
-      getJob(jdId)
-        .then((job) => setBase(job))
-        .catch((err) => setError(err.message))
-        .finally(() => setLoading(false));
       return;
     }
-    setLoading(true);
-    getJob(jdId)
-      .then((job) => {
-        setBase(job);
-        setForm(formFromSaved(job));
-        const raw = composeJdDisplayText(job);
-        sourceJdRef.current = raw;
-        setSourceJdText(raw);
-      })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [jdId, mode]);
+    if (!base) {
+      setLoading(false);
+      if (loadError) setError(loadError.message);
+      return;
+    }
+    if (mode !== 'current' && mode !== 'new') {
+      setLoading(false);
+      return;
+    }
+    setForm(formFromSaved(base));
+    const raw = composeJdDisplayText(base);
+    sourceJdRef.current = raw;
+    setSourceJdText(raw);
+    setLoading(false);
+  }, [base, isResolving, loadError, jdId, mode]);
 
   const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
@@ -122,6 +124,8 @@ export default function RoleEditPage() {
           : await updateJob(jdId, payload);
 
       const id = result.jd_id || result.data?.id || jdId;
+      invalidateLibraryData(queryClient);
+      queryClient.invalidateQueries({ queryKey: queryKeys.job(id) });
       navigate(`/roles/${id}`);
     } catch (err) {
       setError(err.message);

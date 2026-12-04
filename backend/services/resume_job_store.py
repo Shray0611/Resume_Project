@@ -70,6 +70,14 @@ async def list_jobs_for_resume(db: AsyncSession, resume_id: UUID | str) -> Dict[
         .where(ResumeJdMatch.resume_id == resume_id)
         .order_by(ResumeJdMatch.rank.asc())
     )
+    other_res = await db.execute(
+        select(JdResumeMatch).where(
+            JdResumeMatch.resume_id == resume_id,
+            JdResumeMatch.shortlisted.is_(True),
+        )
+    )
+    shortlisted_from_role = {str(row.jd_id): row for row in other_res.scalars().all()}
+
     matches: List[Dict[str, Any]] = []
     for match, jd in result.all():
         data = match.to_dict()
@@ -78,9 +86,20 @@ async def list_jobs_for_resume(db: AsyncSession, resume_id: UUID | str) -> Dict[
         data["jdCode"] = jd.jd_code
         data["roleId"] = jd.role_id
         data["domain"] = jd.domain
+        other = shortlisted_from_role.get(str(match.jd_id))
+        native = bool(data.get("shortlisted"))
+        if other and native:
+            data["shortlistOrigin"] = "both"
+            data["crossMatchId"] = str(other.id)
+        elif other:
+            data["shortlisted"] = True
+            data["shortlistOrigin"] = "role"
+            data["crossMatchId"] = str(other.id)
+        elif native:
+            data["shortlistOrigin"] = "candidate"
         matches.append(data)
 
-    native_jds = {m["jdId"] for m in matches if m.get("shortlisted")}
+    in_results = {m["jdId"] for m in matches}
     cross_res = await db.execute(
         select(JdResumeMatch, JD)
         .join(JD, JD.id == JdResumeMatch.jd_id)
@@ -89,7 +108,7 @@ async def list_jobs_for_resume(db: AsyncSession, resume_id: UUID | str) -> Dict[
     )
     cross_shortlist: List[Dict[str, Any]] = []
     for match, jd in cross_res.all():
-        if str(match.jd_id) in native_jds:
+        if str(match.jd_id) in in_results:
             continue
         data = match.to_dict()
         data["jobTitle"] = jd.title

@@ -41,8 +41,14 @@ from services.resume_job_store import (
     save_resume_job_llm,
     set_resume_job_shortlisted,
 )
-from sqlalchemy import select, func
-from db.models import Resume, JD, ResumeChunk, JDRequirement, CandidateProfile
+from sqlalchemy import select, func, union
+from db.models import (
+    Candidate,
+    Resume,
+    JD,
+    JdResumeMatch,
+    ResumeJdMatch,
+)
 
 logger = logging.getLogger("matching_router")
 router = APIRouter(prefix="/api/v1", tags=["Matching Engine"])
@@ -342,26 +348,103 @@ async def get_resume_shortlisted_matches(
     summary="Overview counts for dashboards",
 )
 async def dashboard_stats(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    resumes = await db.execute(select(func.count(Resume.id)))
-    jds = await db.execute(select(func.count(JD.id)))
-    profiles = await db.execute(
-        select(func.count(CandidateProfile.id)).where(CandidateProfile.is_current.is_(True))
+    candidates = await db.execute(select(func.count(Candidate.id)))
+    resume_versions = await db.execute(select(func.count(Resume.id)))
+    roles = await db.execute(select(func.count(JD.id)))
+
+    role_sl = await db.execute(
+        select(func.count(JdResumeMatch.id)).where(JdResumeMatch.shortlisted.is_(True))
     )
-    chunks = await db.execute(select(func.count(ResumeChunk.id)))
-    chunk_emb = await db.execute(
-        select(func.count(ResumeChunk.id)).where(ResumeChunk.embedding.is_not(None))
+    cand_sl = await db.execute(
+        select(func.count(ResumeJdMatch.id)).where(ResumeJdMatch.shortlisted.is_(True))
     )
-    reqs = await db.execute(select(func.count(JDRequirement.id)))
-    req_emb = await db.execute(
-        select(func.count(JDRequirement.id)).where(JDRequirement.embedding.is_not(None))
+
+    by_pair: Dict[str, Dict[str, Any]] = {}
+
+    role_sl_res = await db.execute(
+        select(JdResumeMatch, Resume, JD)
+        .join(Resume, Resume.id == JdResumeMatch.resume_id)
+        .join(JD, JD.id == JdResumeMatch.jd_id)
+        .where(JdResumeMatch.shortlisted.is_(True))
+        .order_by(JdResumeMatch.updated_at.desc())
     )
+    for match, resume, jd in role_sl_res.all():
+        key = f"{match.jd_id}:{match.resume_id}"
+        by_pair[key] = {
+            "jdId": str(match.jd_id),
+            "resumeId": str(match.resume_id),
+            "candidateId": match.candidate_id or resume.candidate_id,
+            "candidateName": resume.name,
+            "jobTitle": jd.title,
+            "company": jd.company,
+            "similarityPercentage": match.similarity_percentage,
+            "shortlistedOnRole": True,
+            "shortlistedOnCandidate": False,
+            "updatedAt": match.updated_at.isoformat() if match.updated_at else None,
+        }
+
+    cand_sl_res = await db.execute(
+        select(ResumeJdMatch, Resume, JD)
+        .join(Resume, Resume.id == ResumeJdMatch.resume_id)
+        .join(JD, JD.id == ResumeJdMatch.jd_id)
+        .where(ResumeJdMatch.shortlisted.is_(True))
+        .order_by(ResumeJdMatch.updated_at.desc())
+    )
+    for match, resume, jd in cand_sl_res.all():
+        key = f"{match.jd_id}:{match.resume_id}"
+        row = by_pair.get(key)
+        if row:
+            row["shortlistedOnCandidate"] = True
+            if match.updated_at and (not row.get("updatedAt") or match.updated_at.isoformat() > row["updatedAt"]):
+                row["updatedAt"] = match.updated_at.isoformat()
+        else:
+            by_pair[key] = {
+                "jdId": str(match.jd_id),
+                "resumeId": str(match.resume_id),
+                "candidateId": match.candidate_id or resume.candidate_id,
+                "candidateName": resume.name,
+                "jobTitle": jd.title,
+                "company": jd.company,
+                "similarityPercentage": match.similarity_percentage,
+                "shortlistedOnRole": False,
+                "shortlistedOnCandidate": True,
+                "updatedAt": match.updated_at.isoformat() if match.updated_at else None,
+            }
+
+    shortlisted_rows = sorted(by_pair.values(), key=lambda r: r.get("updatedAt") or "", reverse=True)
+    for row in shortlisted_rows:
+        if row["shortlistedOnRole"] and row["shortlistedOnCandidate"]:
+            row["shortlistFrom"] = "both"
+        elif row["shortlistedOnRole"]:
+            row["shortlistFrom"] = "role"
+        else:
+            row["shortlistFrom"] = "candidate"
+
+    distinct_shortlisted_resumes = {r["resumeId"] for r in shortlisted_rows}
+
+    sl_union = union(
+        select(JdResumeMatch.jd_id, JdResumeMatch.resume_id).where(
+            JdResumeMatch.shortlisted.is_(True)
+        ),
+        select(ResumeJdMatch.jd_id, ResumeJdMatch.resume_id).where(
+            ResumeJdMatch.shortlisted.is_(True)
+        ),
+    ).subquery()
+    unique_sl_res = await db.execute(
+        select(func.count()).select_from(
+            select(sl_union.c.jd_id, sl_union.c.resume_id).distinct().subquery()
+        )
+    )
+    unique_shortlisted = int(unique_sl_res.scalar() or 0)
+
     return {
-        "resumes": int(resumes.scalar() or 0),
-        "jds": int(jds.scalar() or 0),
-        "current_profiles": int(profiles.scalar() or 0),
-        "resume_chunks": int(chunks.scalar() or 0),
-        "chunks_with_embeddings": int(chunk_emb.scalar() or 0),
-        "jd_requirements": int(reqs.scalar() or 0),
-        "requirements_with_embeddings": int(req_emb.scalar() or 0),
+        "candidates": int(candidates.scalar() or 0),
+        "resume_versions": int(resume_versions.scalar() or 0),
+        "roles": int(roles.scalar() or 0),
+        "role_shortlisted": int(role_sl.scalar() or 0),
+        "candidate_shortlisted": int(cand_sl.scalar() or 0),
+        "unique_shortlisted_pairs": unique_shortlisted,
+        "shortlisted_candidates_count": len(distinct_shortlisted_resumes),
+        "shortlisted": shortlisted_rows,
     }
 

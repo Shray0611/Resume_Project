@@ -1,17 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Eye, RefreshCw, Sparkles, X } from 'lucide-react';
 import {
-  getJob,
-  getJdSavedMatches,
-  getResume,
-  listJobs,
-  patchJdResumeMatch,
-  patchResumeJdMatch,
-  scoreSavedMatch,
-  patchJobStatus,
-  rematchJd,
-} from '../../api/client';
+  useJdMatches,
+  useJob,
+  useJobsList,
+  usePatchJobStatus,
+  useRematchJd,
+  useResume,
+  useScoreJdResumeMatch,
+  useToggleRoleMatchShortlist,
+} from '../../api/hooks';
 import CandidateParseLoading from '../../components/CandidateParseLoading';
 import CandidatePreviewContent from '../../components/candidateDetail/CandidatePreviewContent';
 import RoleDetailHeader from '../../components/roleDetail/RoleDetailHeader';
@@ -222,17 +221,7 @@ function LlmBreakdown({ result, llmScoring }) {
 }
 
 function PreviewPanel({ resumeId, onClose }) {
-  const [detail, setDetail] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    if (!resumeId) return;
-    setLoading(true);
-    setDetail(null);
-    getResume(resumeId)
-      .then(setDetail)
-      .finally(() => setLoading(false));
-  }, [resumeId]);
+  const { data: detail, isPending: loading } = useResume(resumeId, { enabled: Boolean(resumeId) });
 
   if (!resumeId) return null;
 
@@ -262,36 +251,31 @@ export default function RoleMatchesPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const view = searchParams.get('view') === 'shortlist' ? 'shortlist' : 'matches';
-  const [job, setJob] = useState(null);
-  const [allJds, setAllJds] = useState([]);
-  const [data, setData] = useState(null);
+  const { data: job, isResolving: jobResolving } = useJob(jdId);
+  const { data: allJds = [] } = useJobsList();
+  const { data, isPending: matchesPending } = useJdMatches(jdId);
+  const rematch = useRematchJd(jdId);
+  const toggleShortlistMut = useToggleRoleMatchShortlist(jdId);
+  const scoreLlmMut = useScoreJdResumeMatch(jdId);
+  const patchStatus = usePatchJobStatus();
   const [statusOpen, setStatusOpen] = useState(false);
   const [jdMenuOpen, setJdMenuOpen] = useState(false);
   const [versionPick, setVersionPick] = useState(false);
   const [bar, setBar] = useState(50);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [previewResumeId, setPreviewResumeId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
-  const [llmScores, setLlmScores] = useState({});
   const [llmLoading, setLlmLoading] = useState('');
-  const [matchBusy, setMatchBusy] = useState(false);
   const savedBar = data?.match_similarity_bar ?? 50;
   const barDirty = data != null && bar !== savedBar;
+  const matchBusy = rematch.isPending;
+  const loading = jobResolving || (matchesPending && !data);
 
-  const load = useCallback(async () => {
-    const [jdDetail, saved, list] = await Promise.all([
-      getJob(jdId),
-      getJdSavedMatches(jdId),
-      listJobs(),
-    ]);
-    setJob(jdDetail);
-    setAllJds(list.jds || []);
-    const barValue = saved.match_similarity_bar != null ? saved.match_similarity_bar : 50;
-    setBar(barValue);
-    setData(saved);
-    setLlmScores(scoresFromSaved(saved));
-  }, [jdId]);
+  useEffect(() => {
+    if (data?.match_similarity_bar != null) setBar(data.match_similarity_bar);
+  }, [data?.match_similarity_bar, jdId]);
+
+  const llmScores = useMemo(() => scoresFromSaved(data), [data]);
 
   const versions = useMemo(() => {
     if (!job) return [];
@@ -304,9 +288,9 @@ export default function RoleMatchesPage() {
   const toggleStatus = async () => {
     if (!job) return;
     const next = isRoleOpen(job) ? 'closed' : 'open';
+    setError('');
     try {
-      const updated = await patchJobStatus(job.id, next);
-      setJob(updated);
+      await patchStatus.mutateAsync({ jdId: job.id, status: next });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -314,34 +298,20 @@ export default function RoleMatchesPage() {
     }
   };
 
-  useEffect(() => {
-    setLoading(true);
-    setError('');
-    load()
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [load]);
-
   const runMatch = async () => {
-    setMatchBusy(true);
     setError('');
     try {
-      const saved = await rematchJd(jdId, bar);
-      setData(saved);
-      setLlmScores(scoresFromSaved(saved));
+      const saved = await rematch.mutateAsync(bar);
       setBar(saved.match_similarity_bar ?? bar);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setMatchBusy(false);
     }
   };
 
   const toggleShortlist = async (match) => {
+    setError('');
     try {
-      const patch = match.origin === 'candidate' ? patchResumeJdMatch : patchJdResumeMatch;
-      await patch(match.id, { shortlisted: !match.shortlisted });
-      await load();
+      await toggleShortlistMut.mutateAsync(match);
     } catch (err) {
       setError(err.message);
     }
@@ -353,20 +323,7 @@ export default function RoleMatchesPage() {
     setExpandedId(key);
     setError('');
     try {
-      const saved = await scoreSavedMatch(key);
-      const breakdown = saved.llmBreakdown || null;
-      setLlmScores((s) => ({ ...s, [key]: breakdown }));
-      setData((prev) => {
-        if (!prev?.matches) return prev;
-        return {
-          ...prev,
-          matches: prev.matches.map((row) =>
-            row.id === key
-              ? { ...row, llmScore: saved.llmScore, llmBreakdown: breakdown, llmScoredAt: saved.llmScoredAt }
-              : row,
-          ),
-        };
-      });
+      await scoreLlmMut.mutateAsync(key);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -388,6 +345,14 @@ export default function RoleMatchesPage() {
     return (
       <ScrollPage>
         <p className="text-sm text-muted-foreground">Loading matches…</p>
+      </ScrollPage>
+    );
+  }
+
+  if (!job) {
+    return (
+      <ScrollPage>
+        <Banner variant="error">Role not found.</Banner>
       </ScrollPage>
     );
   }
@@ -427,12 +392,14 @@ export default function RoleMatchesPage() {
           onChange={(next) => navigateRoleTab(navigate, jdId, next)}
         />
 
-        <section className="rounded-xl border border-border bg-gray-100 p-4">
-          <SimilarityBarControl value={bar} onChange={setBar} disabled={matchBusy} />
-          {barDirty && (
-            <p className="mt-2 text-xs text-warning">Bar changed — run Re-match to refresh saved candidates.</p>
-          )}
-        </section>
+        {view !== 'shortlist' ? (
+          <section className="rounded-xl border border-border bg-gray-100 p-4">
+            <SimilarityBarControl value={bar} onChange={setBar} disabled={matchBusy} />
+            {barDirty && (
+              <p className="mt-2 text-xs text-warning">Bar changed — run Re-match to refresh saved candidates.</p>
+            )}
+          </section>
+        ) : null}
 
         <section className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { SlidersHorizontal, Sparkles } from 'lucide-react';
 import CandidateAiIntake from '../../components/CandidateAiIntake';
@@ -12,6 +13,7 @@ import {
   parseResumeText,
   saveResume,
 } from '../../api/client';
+import { invalidateLibraryData } from '../../api/hooks';
 import {
   EMPTY_CANDIDATE_FORM,
   formFromParsed,
@@ -24,6 +26,7 @@ import { Banner, ScrollPage, cn } from '../../components/ui';
 
 export default function CandidateNewPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [entryMode, setEntryMode] = useState('ai');
   const [parsing, setParsing] = useState(false);
   const [parsedReady, setParsedReady] = useState(false);
@@ -246,6 +249,7 @@ export default function CandidateNewPage() {
         resumeVersion: resumeVersionDraft,
       });
       const result = await saveResume(payload);
+      invalidateLibraryData(queryClient);
       await ensureMinParseDuration(saveStarted);
       const id = result.resume_id;
       if (id) navigate(`/candidates/${id}`);

@@ -9,9 +9,8 @@ Usage:
 
 import sys
 import asyncio
-from dotenv import load_dotenv
 
-load_dotenv()
+import load_env  # noqa: F401 — backend/.env
 
 from db.session import engine, DATABASE_URL
 from db.init_db import init_db
@@ -23,8 +22,8 @@ async def main():
     print("=" * 60)
 
     if not DATABASE_URL or "USERNAME:PASSWORD" in DATABASE_URL:
-        print("\n❌ ERROR: DATABASE_URL is not configured properly in .env!")
-        print("Please edit .env and paste your Neon PostgreSQL connection string:")
+        print("\n❌ ERROR: DATABASE_URL is not configured properly in backend/.env!")
+        print("Edit backend/.env and set your PostgreSQL connection string:")
         print("  DATABASE_URL=postgresql://user:pass@ep-xyz.aws.neon.tech/neondb?sslmode=require\n")
         sys.exit(1)
 

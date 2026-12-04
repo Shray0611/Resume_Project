@@ -37,3 +37,25 @@ export function sortRoleLibraryRows(rows, roleVersionFn, roleIdFn) {
     return jdVersionNum(a, roleVersionFn) - jdVersionNum(b, roleVersionFn);
   });
 }
+
+/** One library row per HS-### opening (pick scoring JD, else newest version). */
+export function roleOpeningRepresentatives(items, roleIdFn, roleVersionFn) {
+  const byRole = new Map();
+  for (const row of items) {
+    const rid = roleIdFn(row);
+    if (!rid) continue;
+    if (!byRole.has(rid)) byRole.set(rid, []);
+    byRole.get(rid).push(row);
+  }
+  const reps = [];
+  for (const versions of byRole.values()) {
+    const sorted = [...versions].sort(
+      (a, b) => jdVersionNum(b, roleVersionFn) - jdVersionNum(a, roleVersionFn),
+    );
+    const scoringId = sorted.find((v) => v.scoringJdId)?.scoringJdId;
+    const pick =
+      (scoringId && sorted.find((v) => String(v.id) === String(scoringId))) || sorted[0];
+    reps.push(pick);
+  }
+  return reps;
+}

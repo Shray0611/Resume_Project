@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict, Iterable, List, Optional
 from uuid import UUID
 
 from sqlalchemy import select
@@ -11,11 +11,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Candidate, JD, Resume, Role
 
 
-def _default_resume(versions: list[Resume]) -> Optional[Resume]:
+def _default_resume(versions: List[Resume]) -> Optional[Resume]:
     """Lowest version number (v1), or next lowest if v1 was removed."""
     if not versions:
         return None
     return min(versions, key=lambda r: (r.version_number or 999_999, r.created_at or r.id))
+
+
+def build_scoring_resume_id_map(
+    candidates: Iterable[Candidate],
+    resumes_by_candidate: Dict[str, List[Resume]],
+) -> Dict[str, UUID]:
+    """Resolve scoring resume per candidate from rows already in memory."""
+    out: Dict[str, UUID] = {}
+    for candidate in candidates:
+        preferred = candidate.scoring_resume_id
+        versions = resumes_by_candidate.get(candidate.id, [])
+        if preferred and any(v.id == preferred for v in versions):
+            out[candidate.id] = preferred
+            continue
+        default = _default_resume(versions)
+        if default:
+            out[candidate.id] = default.id
+    return out
 
 
 def _default_jd(versions: list[JD]) -> Optional[JD]:
@@ -28,22 +46,11 @@ async def scoring_resume_id_by_candidate(db: AsyncSession) -> Dict[str, UUID]:
     """Map HS-C id -> resume UUID used when ranking against a job."""
     candidates = (await db.execute(select(Candidate))).scalars().all()
     resumes = (await db.execute(select(Resume).where(Resume.candidate_id.is_not(None)))).scalars().all()
-    by_candidate: Dict[str, list[Resume]] = {}
+    by_candidate: Dict[str, List[Resume]] = {}
     for resume in resumes:
         if resume.candidate_id:
             by_candidate.setdefault(resume.candidate_id, []).append(resume)
-
-    out: Dict[str, UUID] = {}
-    for candidate in candidates:
-        preferred = candidate.scoring_resume_id
-        versions = by_candidate.get(candidate.id, [])
-        if preferred and any(v.id == preferred for v in versions):
-            out[candidate.id] = preferred
-            continue
-        default = _default_resume(versions)
-        if default:
-            out[candidate.id] = default.id
-    return out
+    return build_scoring_resume_id_map(candidates, by_candidate)
 
 
 async def scoring_jd_id_by_role(db: AsyncSession) -> Dict[str, UUID]:

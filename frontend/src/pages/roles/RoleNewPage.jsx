@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { SlidersHorizontal, Sparkles } from 'lucide-react';
 import RoleAiIntake from '../../components/RoleAiIntake';
@@ -6,12 +7,14 @@ import RoleReviewForm from '../../components/RoleReviewForm';
 import RoleParseLoading from '../../components/RoleParseLoading';
 import { ensureMinParseDuration } from '../../utils/parseTiming';
 import { checkRoleId, getNextRoleId, parseJobFile, parseJobText, saveJob } from '../../api/client';
+import { invalidateLibraryData } from '../../api/hooks';
 import { EMPTY_ROLE_FORM, formFromParsed, payloadFromForm } from '../../utils/jobForm';
 import { parsedJdPayload, rawTextFromParseResult } from '../../utils/parseJdResult';
 import { Banner, ScrollPage, cn } from '../../components/ui';
 
 export default function RoleNewPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [entryMode, setEntryMode] = useState('ai');
   const [parsing, setParsing] = useState(false);
   const [parsedReady, setParsedReady] = useState(false);
@@ -194,6 +197,7 @@ export default function RoleNewPage() {
         sourceJdText: sourceJdText.trim(),
       });
       const result = await saveJob(payload);
+      invalidateLibraryData(queryClient);
       const id = result.jd_id || result.data?.id;
       if (id) navigate(`/roles/${id}`);
     } catch (err) {

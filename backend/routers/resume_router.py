@@ -9,13 +9,16 @@ import logging
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from uuid import UUID
+
 from sqlalchemy import delete, select, func
+from sqlalchemy.orm import selectinload
 
 from db.session import get_db
 from db.models import Resume, ResumeChunk, CandidateProfile, Candidate
 from services.scoring_versions import (
+    build_scoring_resume_id_map,
     reassign_scoring_after_resume_delete,
-    scoring_resume_id_by_candidate,
 )
 from services.candidate_ids import (
     is_valid_candidate_id,
@@ -414,18 +417,40 @@ async def check_candidate_id(
 
 
 async def _list_candidate_versions(db: AsyncSession) -> List[Dict[str, Any]]:
-    result = await db.execute(select(Resume).order_by(Resume.created_at.desc()))
-    resumes = result.scalars().all()
-    scoring_map = await scoring_resume_id_by_candidate(db)
+    result = await db.execute(
+        select(Resume)
+        .options(selectinload(Resume.profiles), selectinload(Resume.candidate))
+        .order_by(Resume.created_at.desc())
+    )
+    resumes = result.scalars().unique().all()
+
+    embedded_by_resume: Dict[UUID, int] = {}
+    if resumes:
+        counts_res = await db.execute(
+            select(ResumeChunk.resume_id, func.count(ResumeChunk.id).label("embedded_count"))
+            .where(
+                ResumeChunk.resume_id.in_([r.id for r in resumes]),
+                ResumeChunk.embedding.is_not(None),
+            )
+            .group_by(ResumeChunk.resume_id)
+        )
+        embedded_by_resume = {
+            row.resume_id: int(row.embedded_count or 0) for row in counts_res.all()
+        }
+
+    by_candidate: Dict[str, List[Resume]] = {}
+    for resume in resumes:
+        if resume.candidate_id:
+            by_candidate.setdefault(resume.candidate_id, []).append(resume)
+
+    scoring_map: Dict[str, UUID] = {}
+    if by_candidate:
+        cand_res = await db.execute(select(Candidate).where(Candidate.id.in_(by_candidate.keys())))
+        scoring_map = build_scoring_resume_id_map(cand_res.scalars().all(), by_candidate)
+
     resume_codes = {str(r.id): r.resume_code for r in resumes}
     items: List[Dict[str, Any]] = []
     for resume in resumes:
-        embedded_res = await db.execute(
-            select(func.count(ResumeChunk.id)).where(
-                ResumeChunk.resume_id == resume.id,
-                ResumeChunk.embedding.is_not(None),
-            )
-        )
         current_profile = next((p for p in (resume.profiles or []) if p.is_current), None)
         duration = _experience_duration_values(resume, current_profile)
         headline = resume.headline
@@ -433,7 +458,7 @@ async def _list_candidate_versions(db: AsyncSession) -> List[Dict[str, Any]]:
             headline = resume.candidate.headline
         if not headline and isinstance(resume.raw_parsed, dict):
             headline = resume.raw_parsed.get("headline")
-        embedded_count = int(embedded_res.scalar() or 0)
+        embedded_count = embedded_by_resume.get(resume.id, 0)
         domain = resume.domain or (current_profile.domain if current_profile else None)
         target_role = _target_role_name(headline, resume, current_profile)
         scoring_id = scoring_map.get(resume.candidate_id or "")
@@ -519,7 +544,11 @@ async def get_candidate_profile(profile_id: str, db: AsyncSession = Depends(get_
     summary="Get candidate resume, current profile, and chunks",
 )
 async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    res = await db.execute(select(Resume).where(Resume.id == resume_id))
+    res = await db.execute(
+        select(Resume)
+        .options(selectinload(Resume.profiles), selectinload(Resume.candidate))
+        .where(Resume.id == resume_id)
+    )
     resume = res.scalar_one_or_none()
     if not resume:
         raise HTTPException(status_code=404, detail="Candidate resume not found")

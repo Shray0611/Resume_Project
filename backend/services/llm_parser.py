@@ -16,14 +16,13 @@ import re
 import json
 import logging
 from typing import Dict, Any, List, Optional, Tuple, Union
-from dotenv import load_dotenv
+
+import load_env  # noqa: F401 — backend/.env
 from groq import Groq
 import pypdf
 
 from services.candidate_filters import apply_experience_duration_fields, experience_bounds
 from services.geo_phone import nest_location, parse_period, place_label, with_extension
-
-load_dotenv()
 
 logger = logging.getLogger("llm_parser")
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronDown, Pencil } from 'lucide-react';
-import { getJob, getJdSavedMatches, listJobs, patchJobStatus } from '../../api/client';
+import { useJdMatches, useJob, useJobsList, usePatchJobStatus } from '../../api/hooks';
 import RoleDetailHeader from '../../components/roleDetail/RoleDetailHeader';
 import RoleDetailTabs from '../../components/roleDetail/RoleDetailTabs';
 import RoleDetailsTab from '../../components/roleDetail/RoleDetailsTab';
@@ -13,41 +12,23 @@ import { Banner, ScrollPage } from '../../components/ui';
 export default function RoleDetailPage() {
   const { roleId: jdId } = useParams();
   const navigate = useNavigate();
-  const [job, setJob] = useState(null);
-  const [allJds, setAllJds] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { data: job, isResolving, isError: jobError, error: jobErr } = useJob(jdId);
+  const { data: allJds = [] } = useJobsList();
+  const { data: savedMatches } = useJdMatches(jdId);
+  const patchStatus = usePatchJobStatus();
+  const [actionError, setActionError] = useState('');
   const [tab, setTab] = useState('details');
   const [versionPick, setVersionPick] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [jdMenuOpen, setJdMenuOpen] = useState(false);
-  const [matchCount, setMatchCount] = useState(null);
-  const [shortlistCount, setShortlistCount] = useState(null);
+
+  const error = actionError || (jobError ? jobErr?.message : '');
 
   useEffect(() => {
-    setLoading(true);
-    setError('');
-    Promise.all([getJob(jdId), listJobs()])
-      .then(([detail, list]) => {
-        setJob(detail);
-        setAllJds(list.jds || []);
-      })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
+    setTab('details');
   }, [jdId]);
-
-  useEffect(() => {
-    if (!jdId) return;
-    getJdSavedMatches(jdId)
-      .then((saved) => {
-        setMatchCount(saved?.count ?? (saved?.matches?.length ?? 0));
-        setShortlistCount(saved?.shortlisted_count ?? 0);
-      })
-      .catch(() => {
-        setMatchCount(null);
-        setShortlistCount(null);
-      });
-  }, [jdId]);
+  const matchCount = savedMatches?.count ?? savedMatches?.matches?.length ?? null;
+  const shortlistCount = savedMatches?.shortlisted_count ?? null;
 
   const versions = useMemo(() => {
     if (!job) return [];
@@ -60,17 +41,17 @@ export default function RoleDetailPage() {
   const toggleStatus = async () => {
     if (!job) return;
     const next = isRoleOpen(job) ? 'closed' : 'open';
+    setActionError('');
     try {
-      const updated = await patchJobStatus(job.id, next);
-      setJob(updated);
+      await patchStatus.mutateAsync({ jdId: job.id, status: next });
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setStatusOpen(false);
     }
   };
 
-  if (loading) {
+  if (isResolving) {
     return (
       <ScrollPage>
         <p className="text-sm text-muted-foreground">Loading role…</p>
@@ -78,21 +59,13 @@ export default function RoleDetailPage() {
     );
   }
 
-  if (error && !job) {
+  if (!job) {
     return (
       <ScrollPage>
         <Link to="/roles" className="text-sm text-muted-foreground hover:text-foreground">
           ← Back to roles
         </Link>
-        <Banner variant="error">{error}</Banner>
-      </ScrollPage>
-    );
-  }
-
-  if (!job) {
-    return (
-      <ScrollPage>
-        <Banner variant="error">Role not found.</Banner>
+        <Banner variant="error">{error || 'Role not found.'}</Banner>
       </ScrollPage>
     );
   }

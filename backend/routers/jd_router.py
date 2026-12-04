@@ -470,6 +470,9 @@ async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         for row in counts_result.all()
     }
 
+    scoring_map = await scoring_jd_id_by_role(db)
+    jd_codes = {str(j.id): j.jd_code for j in jds}
+
     items = []
     for jd in jds:
         req_count, emb_count = counts_by_jd.get(jd.id, (0, 0))
@@ -477,6 +480,11 @@ async def list_jds(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         data["embeddable_requirements"] = []
         data["requirements_count"] = req_count
         data["embeddings_count"] = emb_count
+        scoring_id = scoring_map.get(jd.role_id or "")
+        scoring_id_str = str(scoring_id) if scoring_id else None
+        data["scoringJdId"] = scoring_id_str
+        data["scoringJdCode"] = jd_codes.get(scoring_id_str or "") if scoring_id_str else None
+        data["isScoringVersion"] = scoring_id_str == str(jd.id) if scoring_id_str else False
         items.append(data)
     return {"count": len(items), "jds": items}
 
@@ -579,3 +587,70 @@ async def patch_jd(
     )
     jd = result.scalar_one()
     return jd.to_dict()
+
+
+@router.patch(
+    "/roles/{role_id}/scoring-jd",
+    response_model=Dict[str, Any],
+    summary="Choose which JD version is used for candidate matching",
+)
+async def set_scoring_jd(
+    role_id: str,
+    body: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    normalized = normalize_role_id(role_id)
+    if not is_valid_role_id(normalized):
+        raise HTTPException(status_code=400, detail="Use format HS-### (e.g. HS-006).")
+
+    jd_id = body.get("jd_id") or body.get("jdId")
+    if not jd_id:
+        raise HTTPException(status_code=400, detail="jd_id is required.")
+
+    role = await db.get(Role, normalized)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+
+    res = await db.execute(
+        select(JD).where(JD.id == jd_id, JD.role_id == normalized)
+    )
+    jd = res.scalar_one_or_none()
+    if not jd:
+        raise HTTPException(status_code=400, detail="JD does not belong to this role.")
+
+    role.scoring_jd_id = jd.id
+    await db.commit()
+    return {
+        "roleId": normalized,
+        "scoringJdId": str(jd.id),
+        "scoringJdCode": jd.jd_code,
+    }
+
+
+@router.delete(
+    "/roles/{role_id}",
+    response_model=Dict[str, Any],
+    summary="Delete a role opening and every JD version",
+)
+async def delete_role_opening(
+    role_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    normalized = normalize_role_id(role_id)
+    if not is_valid_role_id(normalized):
+        raise HTTPException(status_code=400, detail="Use format HS-### (e.g. HS-006).")
+
+    role = await db.get(Role, normalized)
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+
+    jd_res = await db.execute(select(JD.id).where(JD.role_id == normalized))
+    jd_ids = [row[0] for row in jd_res.all()]
+
+    await db.execute(delete(Role).where(Role.id == normalized))
+    await db.commit()
+    return {
+        "status": "deleted",
+        "roleId": normalized,
+        "jdVersionsRemoved": len(jd_ids),
+    }
