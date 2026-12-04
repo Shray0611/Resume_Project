@@ -80,6 +80,17 @@ app.include_router(resume_router)
 app.include_router(matching_router)
 
 
+@app.get("/")
+async def root():
+    """Render opens the service URL at / — point to health check."""
+    return {
+        "status": "ok",
+        "health": "/health",
+        "api_docs": "/docs",
+        "api_prefix": "/api/v1",
+    }
+
+
 @app.get("/health")
 async def health_check():
     return {
