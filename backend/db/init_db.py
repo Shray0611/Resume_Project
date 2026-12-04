@@ -19,7 +19,8 @@ from db.session import engine
 from db.models import Base
 from services.candidate_filters import canonical_domain, experience_bounds, infer_domain, years_from_experience
 from services.geo_phone import COUNTRIES, dial_code, nest_location, place_keys, place_label
-from services.llm_parser import reshape_saved_resume
+from services.candidate_ids import resume_code
+from services.llm_parser import make_candidate_key, normalize_resume_data, reshape_saved_resume, _resume_headline
 
 
 async def init_db() -> None:
@@ -143,12 +144,56 @@ async def init_db() -> None:
         await conn.execute(
             text(
                 """
+                CREATE TABLE IF NOT EXISTS candidates (
+                    id VARCHAR(16) PRIMARY KEY,
+                    candidate_key VARCHAR(500) NOT NULL UNIQUE,
+                    display_name VARCHAR(300) NOT NULL,
+                    headline TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE candidates
+                    ALTER COLUMN created_at SET DEFAULT NOW()
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
                 ALTER TABLE resumes
+                    ADD COLUMN IF NOT EXISTS candidate_id VARCHAR(16) REFERENCES candidates(id) ON DELETE SET NULL,
+                    ADD COLUMN IF NOT EXISTS version_number INTEGER NOT NULL DEFAULT 1,
+                    ADD COLUMN IF NOT EXISTS resume_code VARCHAR(32) UNIQUE,
+                    ADD COLUMN IF NOT EXISTS source_label VARCHAR(120) NOT NULL DEFAULT 'Resume',
+                    ADD COLUMN IF NOT EXISTS headline TEXT,
+                    ADD COLUMN IF NOT EXISTS style VARCHAR(32) NOT NULL DEFAULT 'traditional',
                     ADD COLUMN IF NOT EXISTS domain VARCHAR(50),
                     ADD COLUMN IF NOT EXISTS years_experience INTEGER
                 """
             )
         )
+        await conn.execute(text("ALTER TABLE resumes DROP COLUMN IF EXISTS output_type"))
+        await conn.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_resumes_candidate_id ON resumes (candidate_id)
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_resumes_candidate_version
+                    ON resumes (candidate_id, version_number) WHERE candidate_id IS NOT NULL
+                """
+            )
+        )
+        await _backfill_candidate_ids(conn)
         await conn.execute(
             text(
                 """
@@ -506,6 +551,108 @@ async def _seed_countries(conn) -> None:
                 """
             ),
             {"code": code, "name": name, "dial": dial},
+        )
+
+
+async def _backfill_candidate_ids(conn) -> None:
+    """Assign HS-C-### ids and resume codes to rows saved before the candidates table."""
+    max_res = await conn.execute(
+        text(
+            """
+            SELECT COALESCE(
+                MAX(CAST(NULLIF(regexp_replace(id, '^HS-C-', ''), '') AS INTEGER)),
+                0
+            ) FROM candidates WHERE id ~ '^HS-C-[0-9]+$'
+            """
+        )
+    )
+    next_num = int(max_res.scalar_one() or 0)
+    rows = await conn.execute(
+        text(
+            """
+            SELECT r.id::text AS id, r.name, r.raw_parsed, r.created_at,
+                   p.candidate_key AS profile_key
+            FROM resumes r
+            LEFT JOIN candidate_profiles p
+              ON p.resume_id = r.id AND p.is_current IS TRUE
+            WHERE r.candidate_id IS NULL OR r.resume_code IS NULL
+            ORDER BY r.created_at ASC NULLS LAST, r.id ASC
+            """
+        )
+    )
+    key_to_id: dict[str, str] = {}
+    key_version: dict[str, int] = {}
+
+    existing = await conn.execute(
+        text("SELECT id, candidate_key FROM candidates")
+    )
+    for row in existing.mappings():
+        key_to_id[str(row["candidate_key"])] = str(row["id"])
+
+    ver_rows = await conn.execute(
+        text(
+            """
+            SELECT candidate_id, COALESCE(MAX(version_number), 0) AS mx
+            FROM resumes WHERE candidate_id IS NOT NULL
+            GROUP BY candidate_id
+            """
+        )
+    )
+    for row in ver_rows.mappings():
+        cid = str(row["candidate_id"])
+        for k, v in list(key_to_id.items()):
+            if v == cid:
+                key_version[k] = int(row["mx"])
+                break
+
+    for row in rows.mappings():
+        parsed = row["raw_parsed"] if isinstance(row["raw_parsed"], dict) else {}
+        normalized = normalize_resume_data(parsed)
+        ckey = str(row["profile_key"] or make_candidate_key(normalized))
+        if ckey not in key_to_id:
+            found = await conn.execute(
+                text("SELECT id FROM candidates WHERE candidate_key = :key LIMIT 1"),
+                {"key": ckey},
+            )
+            existing_id = found.scalar_one_or_none()
+            if existing_id:
+                key_to_id[ckey] = str(existing_id)
+            else:
+                next_num += 1
+                cid = f"HS-C-{next_num:03d}"
+                headline = _resume_headline(normalized) or None
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO candidates (id, candidate_key, display_name, headline, created_at)
+                        VALUES (:id, :key, :name, :headline, NOW())
+                        """
+                    ),
+                    {
+                        "id": cid,
+                        "key": ckey,
+                        "name": str(row["name"] or normalized.get("name") or "Candidate"),
+                        "headline": headline,
+                    },
+                )
+                key_to_id[ckey] = cid
+        cid = key_to_id[ckey]
+        ver = key_version.get(ckey, 0) + 1
+        key_version[ckey] = ver
+        code = resume_code(cid, ver)
+        headline = _resume_headline(normalized) or None
+        await conn.execute(
+            text(
+                """
+                UPDATE resumes
+                SET candidate_id = :cid,
+                    version_number = :ver,
+                    resume_code = :code,
+                    headline = COALESCE(headline, :headline)
+                WHERE id = CAST(:rid AS uuid)
+                """
+            ),
+            {"cid": cid, "ver": ver, "code": code, "headline": headline, "rid": row["id"]},
         )
 
 

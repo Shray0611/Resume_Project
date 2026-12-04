@@ -257,6 +257,34 @@ class JDRequirement(Base):
         return f"<JDRequirement {self.req_type!r}: {self.text[:40]!r}>"
 
 
+# ── 2b. Candidates (HS-C-001 …) ─────────────────────────────
+class Candidate(Base):
+    """Logical person; each ingested resume row is a version under one candidate."""
+
+    __tablename__ = "candidates"
+
+    id = Column(String(16), primary_key=True)
+    candidate_key = Column(String(500), unique=True, nullable=False)
+    display_name = Column(String(300), nullable=False)
+    headline = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=text("NOW()"),
+        nullable=False,
+    )
+
+    resumes = relationship("Resume", back_populates="candidate", lazy="selectin")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "candidateId": self.id,
+            "displayName": self.display_name,
+            "headline": self.headline,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 # ── 3. Resumes ───────────────────────────────────────────────
 class Resume(Base):
     """
@@ -267,6 +295,12 @@ class Resume(Base):
     __tablename__ = "resumes"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    candidate_id = Column(String(16), ForeignKey("candidates.id", ondelete="SET NULL"), nullable=True)
+    version_number = Column(Integer, default=1, nullable=False)
+    resume_code = Column(String(32), unique=True, nullable=True)
+    source_label = Column(String(120), default="Resume", nullable=False)
+    headline = Column(Text, nullable=True)
+    style = Column(String(32), default="traditional", nullable=False)
     name = Column(String(300), nullable=False)
     domain = Column(String(50), nullable=True)
     years_experience = Column(Integer, nullable=True)
@@ -277,6 +311,7 @@ class Resume(Base):
         nullable=False,
     )
 
+    candidate = relationship("Candidate", back_populates="resumes", lazy="selectin")
     chunks = relationship(
         "ResumeChunk", back_populates="resume", cascade="all, delete-orphan"
     )
@@ -294,6 +329,11 @@ class Resume(Base):
         )
         data: Dict[str, Any] = {
             "id": str(self.id),
+            "candidateId": self.candidate_id,
+            "resumeCode": self.resume_code,
+            "resumeVersion": self.version_number,
+            "sourceLabel": self.source_label,
+            "headline": self.headline,
             "name": self.name,
             "domain": self.domain,
             "years_experience": self.years_experience,

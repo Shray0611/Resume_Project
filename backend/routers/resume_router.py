@@ -6,13 +6,14 @@ Resume parsing (Python LLM), candidate profile save, chunking, and embedding.
 
 import asyncio
 import logging
-from typing import Dict, Any, List
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from db.session import get_db
 from db.models import Resume, ResumeChunk, CandidateProfile
+from services.candidate_registry import resolve_candidate_for_ingest
 from schemas.llm_schemas import ResumeIngestPayload
 from services.resume_chunker import chunk_resume, ChunkItem
 from services.embedding import embed_batch
@@ -26,6 +27,37 @@ from services.llm_parser import (
 
 logger = logging.getLogger("resume_router")
 router = APIRouter(prefix="/api/v1", tags=["Resumes"])
+
+
+def _latest_experience(
+    resume: Resume,
+    profile: Optional[CandidateProfile],
+) -> Tuple[str, str]:
+    """Most recent role line and a short years/domain meta line for the library table."""
+    jobs: List[Any] = []
+    if profile is not None and isinstance(profile.experience, list):
+        jobs = profile.experience
+    elif isinstance(resume.raw_parsed, dict):
+        raw_jobs = resume.raw_parsed.get("experience")
+        if isinstance(raw_jobs, list):
+            jobs = raw_jobs
+    latest = jobs[0] if jobs and isinstance(jobs[0], dict) else {}
+    role = str(latest.get("role") or "").strip()
+    company = str(latest.get("company") or "").strip()
+    if role and company:
+        primary = f"{role} @ {company}"
+    else:
+        primary = role or company or ""
+    years = resume.years_experience
+    if years is None and profile is not None:
+        years = profile.years_experience
+    domain = resume.domain or (profile.domain if profile is not None else None)
+    meta_parts: List[str] = []
+    if years is not None:
+        meta_parts.append(f"{years} years")
+    if domain:
+        meta_parts.append(str(domain))
+    return primary, " · ".join(meta_parts)
 
 
 async def _extract_upload_text(file: UploadFile) -> str:
@@ -43,13 +75,21 @@ async def _extract_upload_text(file: UploadFile) -> str:
 async def persist_resume_pipeline(
     parsed_dict: Dict[str, Any],
     db: AsyncSession,
+    *,
+    source_label: str = "Resume",
 ) -> Dict[str, Any]:
     """Save resume JSON, current candidate profile, chunks, and embeddings."""
     parsed_dict = normalize_resume_data(parsed_dict)
     profile_json = build_validated_profile(parsed_dict)
     candidate_name = (profile_json.get("name") or "Candidate").strip()
+    candidate_row, version_number, code = await resolve_candidate_for_ingest(db, parsed_dict)
 
     resume_record = Resume(
+        candidate_id=candidate_row.id,
+        version_number=version_number,
+        resume_code=code,
+        source_label=(source_label or "Resume").strip()[:120],
+        headline=parsed_dict.get("headline"),
         name=candidate_name,
         raw_parsed=parsed_dict,
     )
@@ -115,6 +155,9 @@ async def persist_resume_pipeline(
         "resume_id": str(resume_record.id),
         "profile_id": str(profile.id),
         "candidate_name": candidate_name,
+        "candidate_id": candidate_row.id,
+        "resume_code": code,
+        "resume_version": version_number,
         "candidate_key": profile.candidate_key,
         "is_current": profile.is_current,
         "profile_status": profile.status,
@@ -203,7 +246,8 @@ async def upload_resume_file(
         if not raw_text.strip():
             raise HTTPException(status_code=400, detail="Could not extract any text from the uploaded file.")
         structured_data = await asyncio.to_thread(parse_resume, raw_text, mask)
-        return await persist_resume_pipeline(structured_data, db)
+        label = (file.filename or "Resume").rsplit(".", 1)[0][:120]
+        return await persist_resume_pipeline(structured_data, db, source_label=label)
     except HTTPException:
         raise
     except Exception as e:
@@ -262,14 +306,28 @@ async def list_resumes(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         years = resume.years_experience
         if years is None and current_profile is not None:
             years = current_profile.years_experience
+        headline = resume.headline
+        if not headline and resume.candidate is not None:
+            headline = resume.candidate.headline
+        if not headline and isinstance(resume.raw_parsed, dict):
+            headline = resume.raw_parsed.get("headline")
+        embedded_count = int(embedded_res.scalar() or 0)
+        exp_primary, exp_meta = _latest_experience(resume, current_profile)
         items.append({
             "id": str(resume.id),
+            "candidateId": resume.candidate_id,
+            "resumeCode": resume.resume_code,
+            "resumeVersion": resume.version_number,
+            "sourceLabel": resume.source_label or "Resume",
+            "headline": headline,
+            "targetRoleHint": headline,
+            "workExperience": exp_primary or None,
+            "workExperienceMeta": exp_meta or None,
             "name": resume.name,
             "domain": resume.domain or (current_profile.domain if current_profile else None),
             "years_experience": years,
             "created_at": resume.created_at.isoformat() if resume.created_at else None,
-            "chunks_count": int(chunk_count_res.scalar() or 0),
-            "embeddings_count": int(embedded_res.scalar() or 0),
+            "ready": embedded_count > 0,
             "profile": current_profile.to_dict() if current_profile else None,
         })
     return {"count": len(items), "resumes": items}
@@ -339,6 +397,11 @@ async def get_resume(resume_id: str, db: AsyncSession = Depends(get_db)) -> Dict
 
     return {
         "id": str(resume.id),
+        "candidateId": resume.candidate_id,
+        "resumeCode": resume.resume_code,
+        "resumeVersion": resume.version_number,
+        "sourceLabel": resume.source_label,
+        "headline": resume.headline,
         "name": resume.name,
         "domain": resume.domain or (current_profile.domain if current_profile else None),
         "years_experience": resume.years_experience

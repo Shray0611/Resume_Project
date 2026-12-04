@@ -2,7 +2,8 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import Layout from './components/Layout';
 import OverviewPage from './pages/OverviewPage';
-import ResumesPage from './pages/ResumesPage';
+import ResumesLibraryPage from './pages/resumes/ResumesLibraryPage';
+import ResumesUploadPage from './pages/resumes/ResumesUploadPage';
 import MatchingPage from './pages/MatchingPage';
 import RolesListPage from './pages/roles/RolesListPage';
 import RoleNewPage from './pages/roles/RoleNewPage';
@@ -15,7 +16,8 @@ function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<OverviewPage />} />
-          <Route path="/resumes" element={<ResumesPage />} />
+          <Route path="/resumes" element={<ResumesLibraryPage />} />
+          <Route path="/resumes/new" element={<ResumesUploadPage />} />
           <Route path="/roles" element={<RolesListPage />} />
           <Route path="/roles/new" element={<RoleNewPage />} />
           <Route path="/roles/:roleId" element={<RoleDetailPage />} />

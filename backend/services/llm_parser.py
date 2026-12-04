@@ -135,7 +135,8 @@ Return a JSON object with this exact structure:
       "credential_id": "Credential id or empty string"
     }}
   ],
-  "domain": "Technical"
+  "domain": "Technical",
+  "headline": "Senior Product Manager · payments & fintech · 8 years"
 }}
 
 Rules:
@@ -152,7 +153,8 @@ Rules:
 9b. contact.location is an object with country, state, and city. Each part is null unless that part is written on the resume. Do not guess a place from a school, an employer, a phone area code, or from this prompt.
 9c. experience.period and education.period are objects with start_date and end_date. Use Present when the role is current. Use null when a side is missing. Dates look like 2021-01 or 2020.
 10. Also include "summary" as an exact copy of professional_summary for compatibility.
-11. Only return valid JSON."""
+11. "headline" is one recruiter-facing line from the resume only: the current or most recent job title, then 1-3 domain or industry keywords from experience, then years of experience when you can infer them. Separate parts with middle dots (·). Do not invent employers or titles.
+12. Only return valid JSON."""
 
 
 JD_PROMPT_SYSTEM = (
@@ -807,8 +809,34 @@ def normalize_resume_data(data: Dict[str, Any], raw_text: Optional[str] = None) 
     out["achievements_and_awards"] = achievements
     out["certifications"] = _merge_certifications(certifications, salvaged_certs)
     out["domain"] = _canonical_domain(out.get("domain"))
+    out["headline"] = _resume_headline(out)
 
     return out
+
+
+def _resume_headline(data: Dict[str, Any]) -> str:
+    explicit = str(data.get("headline") or "").strip()
+    if explicit:
+        return explicit
+    experience = data.get("experience") if isinstance(data.get("experience"), list) else []
+    role = ""
+    for job in experience:
+        if not isinstance(job, dict):
+            continue
+        title = str(job.get("role") or "").strip()
+        if title:
+            role = title
+            break
+    domain = _canonical_domain(data.get("domain"))
+    years = data.get("years_experience")
+    parts = []
+    if role:
+        parts.append(role)
+    if domain:
+        parts.append(domain.lower())
+    if years is not None:
+        parts.append(f"{int(years)} years")
+    return " · ".join(parts) if parts else ""
 
 
 def _to_float(value: Any) -> Optional[float]:

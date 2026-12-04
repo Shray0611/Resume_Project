@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS jds (
 CREATE INDEX IF NOT EXISTS ix_jds_role_id ON jds (role_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_jds_role_version ON jds (role_id, version_number) WHERE role_id IS NOT NULL;
 
+-- 4b. Candidates (HS-C-001 …)
+CREATE TABLE IF NOT EXISTS candidates (
+    id VARCHAR(16) PRIMARY KEY,
+    candidate_key VARCHAR(500) NOT NULL UNIQUE,
+    display_name VARCHAR(300) NOT NULL,
+    headline TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- 5. JD Requirements table (text, req_type, weight, and 768-d vector embedding)
 CREATE TABLE IF NOT EXISTS jd_requirements (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -96,9 +105,15 @@ CREATE TABLE IF NOT EXISTS jd_requirements (
     embedding vector(768)
 );
 
--- 4. Resumes table (Candidate UI data & raw parsed JSON, NO vectors)
+-- 6. Resumes table (one row per resume version — HS-C-001-01, …)
 CREATE TABLE IF NOT EXISTS resumes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    candidate_id VARCHAR(16) REFERENCES candidates(id) ON DELETE SET NULL,
+    version_number INTEGER NOT NULL DEFAULT 1,
+    resume_code VARCHAR(32) UNIQUE,
+    source_label VARCHAR(120) NOT NULL DEFAULT 'Resume',
+    headline TEXT,
+    style VARCHAR(32) NOT NULL DEFAULT 'traditional',
     name VARCHAR(300) NOT NULL,
     domain VARCHAR(50),
     years_experience INTEGER,
@@ -106,7 +121,10 @@ CREATE TABLE IF NOT EXISTS resumes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 5. Resume Chunks table (isolated resume piece + 768-d vector embedding)
+CREATE INDEX IF NOT EXISTS ix_resumes_candidate_id ON resumes (candidate_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_resumes_candidate_version ON resumes (candidate_id, version_number) WHERE candidate_id IS NOT NULL;
+
+-- 7. Resume Chunks table (isolated resume piece + 768-d vector embedding)
 CREATE TABLE IF NOT EXISTS resume_chunks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     resume_id UUID NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
@@ -115,7 +133,7 @@ CREATE TABLE IF NOT EXISTS resume_chunks (
     embedding vector(768)
 );
 
--- 6. Candidate Profiles table (structured, validated, one current approved profile per candidate)
+-- 8. Candidate Profiles table (structured, validated, one current approved profile per candidate)
 -- Existing resumes.raw_parsed JSON remains the source used for chunking.
 CREATE TABLE IF NOT EXISTS candidate_profiles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -144,7 +162,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 8. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
+-- 9. HNSW Indexes with vector_cosine_ops for fast cosine similarity searches
 CREATE INDEX IF NOT EXISTS ix_jd_requirements_embedding
     ON jd_requirements
     USING hnsw (embedding vector_cosine_ops);
