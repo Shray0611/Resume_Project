@@ -6,43 +6,78 @@ Google Gemini.
 
 JD requirements use task_type="RETRIEVAL_QUERY".
 Resume chunks use task_type="RETRIEVAL_DOCUMENT".
-
-Vectors are L2-normalized so pgvector cosine distance (<=>) is stable
-when output dimensionality is reduced to 768.
 """
 
+import logging
 import math
 import os
+import time
 from typing import List, Sequence
 
 import load_env  # noqa: F401 — backend/.env
 from google import genai
 from google.genai import types
 
-API_KEY = os.getenv("GEMINI_API_KEY")
-# Google AI Studio: use gemini-embedding-001 (GA) or gemini-embedding-2.
-# text-embedding-004 is not available on embedContent v1 (Vertex/legacy only).
+logger = logging.getLogger("embedding")
+
+API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
+
+# text-embedding-004 / embedding-001 are not valid on AI Studio embed_content v1.
+_LEGACY_MODEL_ALIASES = {
+    "text-embedding-004": "gemini-embedding-001",
+    "embedding-001": "gemini-embedding-001",
+    "text-embedding-005": "gemini-embedding-001",
+}
+
 _DEFAULT_MODEL = "gemini-embedding-001"
-_env_model = (os.getenv("GEMINI_EMBEDDING_MODEL") or "").strip()
-EMBEDDING_MODELS = []
-for name in (_env_model or _DEFAULT_MODEL, "gemini-embedding-2", "gemini-embedding-001"):
-    if name and name not in EMBEDDING_MODELS and name != "text-embedding-004":
-        EMBEDDING_MODELS.append(name)
 EMBEDDING_DIM = 768
 BATCH_SIZE = 32
 
 _client: genai.Client | None = None
 
 
+def _normalize_model_name(name: str) -> str:
+    raw = (name or "").strip()
+    if raw.startswith("models/"):
+        raw = raw[len("models/") :]
+    mapped = _LEGACY_MODEL_ALIASES.get(raw, raw)
+    if mapped != raw:
+        logger.warning("GEMINI_EMBEDDING_MODEL %s mapped to %s", raw, mapped)
+    return mapped
+
+
+def _embedding_model_candidates() -> List[str]:
+    env_model = _normalize_model_name(os.getenv("GEMINI_EMBEDDING_MODEL") or "")
+    primary = env_model or _DEFAULT_MODEL
+    out: List[str] = []
+    for name in (primary, "gemini-embedding-001", "gemini-embedding-2"):
+        name = _normalize_model_name(name)
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 def get_genai_client() -> genai.Client:
     """Returns singleton genai.Client."""
     global _client
     if _client is None:
-        if API_KEY and API_KEY != "YOUR_GEMINI_API_KEY_HERE":
-            _client = genai.Client(api_key=API_KEY)
-        else:
-            _client = genai.Client()
+        if not API_KEY or API_KEY == "YOUR_GEMINI_API_KEY_HERE":
+            raise RuntimeError(
+                "GEMINI_API_KEY is missing. Set it in backend/.env or Render environment."
+            )
+        _client = genai.Client(api_key=API_KEY)
     return _client
+
+
+def _is_quota_error(exc: BaseException) -> bool:
+    text = str(exc).upper()
+    return (
+        "429" in text
+        or "RESOURCE_EXHAUSTED" in text
+        or "QUOTA" in text
+        or "RATE LIMIT" in text
+        or "RATE_LIMIT" in text
+    )
 
 
 def l2_normalize(vector: Sequence[float]) -> List[float]:
@@ -88,13 +123,39 @@ def _embed_batch_with_model(
     return [_validate_vector(emb.values, dimensions) for emb in result.embeddings]
 
 
+def _embed_batch_with_retries(
+    texts: List[str],
+    models: List[str],
+    dimensions: int,
+    task_type: str,
+) -> List[List[float]]:
+    errors: list[str] = []
+    for m in models:
+        for attempt in range(4):
+            try:
+                return _embed_batch_with_model(texts, m, dimensions, task_type)
+            except Exception as e:
+                errors.append(f"{m} (attempt {attempt + 1}): {e}")
+                if _is_quota_error(e) and attempt < 3:
+                    delay = 1.5 * (attempt + 1)
+                    logger.warning("Embedding quota/rate limit; retry in %.1fs", delay)
+                    time.sleep(delay)
+                    continue
+                break
+    detail = "; ".join(errors[-5:])
+    raise RuntimeError(
+        "Failed to generate embeddings. "
+        f"Use GEMINI_EMBEDDING_MODEL=gemini-embedding-001 (not text-embedding-004). "
+        f"Tried {', '.join(models)}. {detail}"
+    )
+
+
 def embed_text(
     text: str,
     model: str | None = None,
     dimensions: int = EMBEDDING_DIM,
     task_type: str = "RETRIEVAL_QUERY",
 ) -> List[float]:
-    """Generate a strictly 768-dimensional L2-normalized embedding for a single string."""
     vectors = embed_batch(
         texts=[text],
         model=model,
@@ -110,45 +171,32 @@ def embed_batch(
     dimensions: int = EMBEDDING_DIM,
     task_type: str = "RETRIEVAL_QUERY",
 ) -> List[List[float]]:
-    """
-    Embed a list of strings as individual 768-d vectors.
-    Batches requests to stay under Gemini content limits and retries
-    with fallback embedding models if the primary model is unavailable.
-    """
     cleaned = [str(t).strip() or "." for t in texts]
     if not cleaned:
         return []
 
-    models = [model] if model else []
-    for candidate in EMBEDDING_MODELS:
-        if candidate and candidate not in models:
-            models.append(candidate)
+    models = _embedding_model_candidates()
+    if model:
+        explicit = _normalize_model_name(model)
+        models = [explicit] + [m for m in models if m != explicit]
 
-    last_err: Exception | None = None
     all_vectors: List[List[float]] = []
+    batch_size = BATCH_SIZE
 
-    for start in range(0, len(cleaned), BATCH_SIZE):
-        batch = cleaned[start:start + BATCH_SIZE]
-        embedded = False
-        for m in models:
-            try:
-                all_vectors.extend(
-                    _embed_batch_with_model(
-                        texts=batch,
-                        model=m,
-                        dimensions=dimensions,
-                        task_type=task_type,
-                    )
-                )
-                embedded = True
-                break
-            except Exception as e:
-                last_err = e
-                continue
-        if not embedded:
-            raise RuntimeError(
-                f"Failed to generate embeddings. Last error: {last_err}"
+    start = 0
+    while start < len(cleaned):
+        batch = cleaned[start : start + batch_size]
+        try:
+            all_vectors.extend(
+                _embed_batch_with_retries(batch, models, dimensions, task_type)
             )
+            start += len(batch)
+        except RuntimeError:
+            if batch_size > 1 and len(batch) > 1:
+                batch_size = max(1, batch_size // 2)
+                logger.warning("Reducing embedding batch size to %s", batch_size)
+                continue
+            raise
 
     if len(all_vectors) != len(cleaned):
         raise RuntimeError(
