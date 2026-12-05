@@ -234,6 +234,8 @@ class JD(Base):
             "yoe": self.yoe,
             "minExperience": self.min_experience,
             "maxExperience": self.max_experience,
+            "minExperienceMonths": self.min_experience_months,
+            "maxExperienceMonths": self.max_experience_months,
             "positions": self.positions,
             "h1bSponsorship": self.h1b_sponsorship,
             "interviewStages": self.interview_stages,

@@ -87,78 +87,96 @@ function ClosenessBar({ pct, bar }) {
   );
 }
 
-function vectorStrengthLabel(pct, bar) {
-  const v = Number(pct) || 0;
-  if (v >= 85) return { label: 'Strong', tone: 'success' };
-  if (v >= 70) return { label: 'Good', tone: 'neutral' };
-  if (v >= bar) return { label: 'Fair', tone: 'neutral' };
-  return { label: 'Below bar', tone: 'warning' };
+const LLM_FIT_TIER_CLASS = {
+  strong: 'border-success/50 bg-success/15 text-success',
+  good: 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  moderate: 'border-destructive/50 bg-destructive/15 text-destructive',
+};
+
+function llmFitTier(score) {
+  const s = Number(score);
+  if (Number.isNaN(s)) return null;
+  if (s >= 4) return 'strong';
+  if (s >= 3) return 'good';
+  return 'moderate';
 }
 
 function llmStrengthLabel(finalScore) {
-  const s = Number(finalScore);
-  if (Number.isNaN(s)) return null;
-  if (s >= 4.2) return { label: 'Strong', tone: 'success' };
-  if (s >= 3.5) return { label: 'Good', tone: 'neutral' };
-  return { label: 'Moderate', tone: 'warning' };
+  const tier = llmFitTier(finalScore);
+  if (!tier) return null;
+  const labels = { strong: 'Strong', good: 'Good', moderate: 'Moderate' };
+  return { label: labels[tier], tier };
 }
 
-function llmScoreBoxClass(score, variant = 'default') {
-  const s = Number(score);
-  if (Number.isNaN(s)) return 'border-border bg-muted/40 text-muted-foreground';
-  if (s >= 4) {
-    return variant === 'green'
-      ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-      : 'border-success/45 bg-success/12 text-success';
-  }
-  if (s >= 3) return 'border-border bg-card text-foreground shadow-sm';
-  if (s >= 2) return 'border-warning/40 bg-warning/10 text-warning';
-  return 'border-destructive/30 bg-destructive/8 text-destructive';
-}
-
-function LlmScoreCompact({ score, variant = 'default' }) {
-  const s = Number(score);
-  const main = Number.isNaN(s) ? '—' : Number.isInteger(s) ? String(s) : s.toFixed(1);
+function StrengthBadge({ label, tier }) {
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-baseline gap-0.5 rounded-lg border px-2 py-0.5 font-mono tnum',
-        llmScoreBoxClass(score, variant),
+        'rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
+        LLM_FIT_TIER_CLASS[tier],
       )}
-      aria-label={Number.isNaN(s) ? 'No score' : `Score ${main} out of 5`}
     >
-      <span className="text-sm font-semibold leading-none">{main}</span>
-      <span className="text-[10px] font-normal text-muted-foreground">/5</span>
+      {label}
     </span>
   );
 }
 
-function LlmScoreRow({ title, row, scoreVariant = 'default' }) {
+function llmScoreBoxClass(score) {
+  const tier = llmFitTier(score);
+  if (!tier) return 'border-border bg-muted/40 text-muted-foreground';
+  return LLM_FIT_TIER_CLASS[tier];
+}
+
+function LlmScoreCompact({ score, size = 'default' }) {
+  const s = Number(score);
+  const main = Number.isNaN(s) ? '—' : Number.isInteger(s) ? String(s) : s.toFixed(1);
+  const row = size === 'row';
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 font-mono tnum',
+        row
+          ? 'h-9 min-w-[5.25rem] items-center justify-center gap-1 rounded-xl border px-2.5'
+          : 'items-baseline gap-0.5 rounded-lg border px-2 py-0.5',
+        llmScoreBoxClass(score),
+      )}
+      aria-label={Number.isNaN(s) ? 'No score' : `Score ${main} out of 5`}
+    >
+      <span
+        className={cn(
+          'font-semibold leading-none tabular-nums',
+          row ? 'w-[2.65rem] text-center text-xl' : 'text-sm',
+        )}
+      >
+        {main}
+      </span>
+      <span className={cn(row ? 'text-xs' : 'text-[10px]', 'shrink-0 font-normal opacity-80')}>/5</span>
+    </span>
+  );
+}
+
+function MatchScoreStrip({ similarityPct, llmScore }) {
+  const hasLlm = llmScore != null && !Number.isNaN(Number(llmScore));
+  return (
+    <div className="flex shrink-0 items-center gap-2.5">
+      <p className="min-w-[3.5rem] text-right text-2xl font-semibold leading-none text-foreground tnum">{similarityPct}%</p>
+      {hasLlm ? <LlmScoreCompact score={llmScore} size="row" /> : null}
+    </div>
+  );
+}
+
+function LlmScoreRow({ title, row }) {
   const narrative = llmRowNarrative(row);
   return (
     <li className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-b border-border py-3 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
       <p className="text-sm font-medium leading-snug text-foreground sm:col-start-1 sm:row-start-1">{title}</p>
       <div className="sm:col-start-2 sm:row-start-1 sm:justify-self-end">
-        <LlmScoreCompact score={row.llm_score} variant={scoreVariant} />
+        <LlmScoreCompact score={row.llm_score} />
       </div>
       {narrative ? (
         <p className="text-xs leading-relaxed text-muted-foreground sm:col-span-2">{narrative}</p>
       ) : null}
     </li>
-  );
-}
-
-function StrengthBadge({ label, tone }) {
-  const cls =
-    tone === 'success'
-      ? 'border-success/50 bg-success/15 text-success'
-      : tone === 'warning'
-        ? 'border-warning/50 bg-warning/15 text-warning'
-        : 'border-border bg-muted text-foreground';
-  return (
-    <span className={cn('rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide', cls)}>
-      {label}
-    </span>
   );
 }
 
@@ -180,8 +198,8 @@ function LlmBreakdown({ result, llmScoring }) {
   }
   const reqs = result.matches || [];
   const total = result.total_requirements || reqs.length;
-  const llmStrength = llmStrengthLabel(result.final_score);
   const greens = result.green_flag_matches || [];
+  const llmStrength = llmStrengthLabel(result.final_score);
   return (
     <div className="mt-4 space-y-4 border-t border-border pt-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-gray-200/35 px-4 py-3">
@@ -211,7 +229,7 @@ function LlmBreakdown({ result, llmScoring }) {
           </p>
           <ul>
             {greens.map((g) => (
-              <LlmScoreRow key={g.green_flag_id} title={g.green_flag} row={g} scoreVariant="green" />
+              <LlmScoreRow key={g.green_flag_id} title={g.green_flag} row={g} />
             ))}
           </ul>
         </div>
@@ -465,9 +483,8 @@ export default function RoleMatchesPage() {
             visibleMatches.map((match) => {
               const expanded = expandedId === match.id;
               const llm = llmScores[match.id];
-              const vectorStrength = vectorStrengthLabel(match.similarityPercentage, bar);
-              const llmStrength = llm ? llmStrengthLabel(llm.final_score) : null;
               const hasLlm = llm && llm.final_score != null;
+              const llmStrength = hasLlm ? llmStrengthLabel(llm.final_score) : null;
               return (
                 <article
                   key={match.id}
@@ -481,7 +498,6 @@ export default function RoleMatchesPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs text-muted-foreground tnum">#{match.rank}</span>
                         <h2 className="text-lg font-semibold text-foreground">{match.candidateName}</h2>
-                        <StrengthBadge {...vectorStrength} />
                         {llmStrength ? <StrengthBadge {...llmStrength} /> : null}
                         {match.shortlisted && (
                           <span className="rounded-md border border-success/40 bg-success/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-success">
@@ -497,8 +513,7 @@ export default function RoleMatchesPage() {
                       <ClosenessBar pct={match.similarityPercentage} bar={bar} />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-2xl font-semibold text-foreground tnum">{match.similarityPercentage}%</p>
-                      {hasLlm ? <LlmScoreCompact score={llm.final_score} /> : null}
+                      <MatchScoreStrip similarityPct={match.similarityPercentage} llmScore={hasLlm ? llm.final_score : null} />
                       <Button
                         variant={match.shortlisted ? 'primary' : 'outline'}
                         size="sm"

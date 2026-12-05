@@ -80,6 +80,8 @@ export function formFromSaved(job) {
     companySummary: job.companySummary || raw.companySummary || '',
     minExperienceMonths: job.minExperienceMonths ?? raw.minExperienceMonths ?? 0,
     maxExperienceMonths: job.maxExperienceMonths ?? raw.maxExperienceMonths ?? 0,
+    minYears: job.minExperience ?? raw.minExperience ?? job.minYears,
+    maxYears: job.maxExperience ?? raw.maxExperience ?? job.maxYears,
   };
 }
 

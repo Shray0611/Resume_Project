@@ -80,6 +80,11 @@ def _is_quota_error(exc: BaseException) -> bool:
     )
 
 
+def _is_location_blocked(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "user location is not supported" in text or "failed_precondition" in text and "location" in text
+
+
 def l2_normalize(vector: Sequence[float]) -> List[float]:
     values = [float(x) for x in vector]
     norm = math.sqrt(sum(x * x for x in values))
@@ -141,6 +146,13 @@ def _embed_batch_with_retries(
                     logger.warning("Embedding quota/rate limit; retry in %.1fs", delay)
                     time.sleep(delay)
                     continue
+                if _is_location_blocked(e):
+                    raise RuntimeError(
+                        "Gemini rejected this request because the server region is not supported "
+                        "(Render Singapore and some other regions use outbound IPs Google blocks). "
+                        "Fix: create a new Render Web Service in Oregon (US West), same env vars, "
+                        "and use that API URL in Vercel. Your API key and model are fine."
+                    ) from e
                 break
     detail = "; ".join(errors[-5:])
     raise RuntimeError(

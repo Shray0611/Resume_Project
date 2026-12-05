@@ -13,6 +13,7 @@ import {
   RoleSummaryReadCard,
 } from './RoleJdSummarySection';
 import RoleRequirementsSection from '../RoleRequirementsSection';
+import RoleCompensationSection from './RoleCompensationSection';
 import { cn } from '../ui';
 
 const noop = () => {};
@@ -91,6 +92,8 @@ export default function RoleDetailsTab({ job, versions = [] }) {
           </DetailCard>
         </div>
       </div>
+
+      <RoleCompensationSection job={job} form={form} />
 
       <RoleRequirementsSection
         form={form}

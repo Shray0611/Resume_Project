@@ -22,6 +22,7 @@ Create a **Web Service** from this repo.
 | **Build Command** | `pip install --upgrade pip && pip install -r requirements.txt` |
 | **Start Command** | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
 | **Health Check Path** | `/health` |
+| **Region** | **Oregon (US West)** — Gemini returns “User location is not supported” from Render Singapore and some EU regions |
 
 **Environment variables** (paste from your local `backend/.env`):
 
