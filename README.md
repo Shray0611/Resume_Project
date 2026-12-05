@@ -57,9 +57,9 @@ First boot runs DB migration via `init_db` (can take 1–2 minutes on Neon).
 
 | Key | Value |
 |-----|--------|
-| `VITE_API_BASE` | `https://YOUR-SERVICE.onrender.com` (no trailing slash) |
+| `API_BASE` | `https://YOUR-SERVICE.onrender.com` (no trailing slash) |
 
-Redeploy after changing `VITE_API_BASE`. No `frontend/.env` in git — use Vercel env UI only.
+Redeploy after changing `API_BASE`. No `frontend/.env` in git — use Vercel env UI only.
 
 `frontend/vercel.json` enables React Router on refresh.
 
